@@ -65,7 +65,7 @@ jobs:
     - name: Run GUAP-E2E Self Check (R4 Gate)
       shell: bash
       run: |
-        cargo run --bin guap-e2e -- --r4-check --guap-root .
+        cargo run --bin guap-e2e -- --r4-check --guap-root crates/e2e-runner
         cargo run --bin guap-e2e -- --r4-check --guap-root ../guap-kit
 
     - name: Build Release Binary

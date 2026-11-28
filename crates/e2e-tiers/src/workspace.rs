@@ -153,6 +153,9 @@ impl WorkspaceSession {
         if ws == TargetWorkspace::All {
             return true;
         }
+        if ws.is_python_workspace() {
+            return self.workspace_dir(ws).join("pyproject.toml").is_file();
+        }
         self.workspace_dir(ws).join("Cargo.toml").is_file()
     }
 

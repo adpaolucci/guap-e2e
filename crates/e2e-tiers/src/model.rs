@@ -51,33 +51,40 @@ impl fmt::Display for Tier {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum TargetWorkspace {
     All,
+    Guap,
     GuapKit,
     Forensics2Rust,
     Chrome2Rust,
     Mail2Rust,
+    Mail2Mail,
     Android2Rust,
     Winctl2Rust,
     Net2Rust,
     Sys2Rust,
     Fs2Rust,
+    Robocopy2Rust,
 }
 
 impl TargetWorkspace {
     pub fn all_variants() -> &'static [TargetWorkspace] {
         &[
             TargetWorkspace::All,
+            TargetWorkspace::Guap,
             TargetWorkspace::GuapKit,
             TargetWorkspace::Forensics2Rust,
             TargetWorkspace::Chrome2Rust,
             TargetWorkspace::Mail2Rust,
+            TargetWorkspace::Mail2Mail,
             TargetWorkspace::Android2Rust,
             TargetWorkspace::Winctl2Rust,
             TargetWorkspace::Net2Rust,
             TargetWorkspace::Sys2Rust,
             TargetWorkspace::Fs2Rust,
+            TargetWorkspace::Robocopy2Rust,
         ]
     }
 
+    /// The 9 core Cargo workspaces covered by the 360-check Tier 1–4 catalog.
     pub fn concrete_workspaces() -> &'static [TargetWorkspace] {
         &[
             TargetWorkspace::GuapKit,
@@ -92,37 +99,67 @@ impl TargetWorkspace {
         ]
     }
 
-    pub fn domain_suites() -> &'static [TargetWorkspace] {
+    /// All 12 concrete public GUAP ecosystem repositories (flagship appliance,
+    /// shared `guap-kit`, and all 10 domain suites including `robocopy2rust` and `mail2mail`).
+    pub fn ecosystem_workspaces() -> &'static [TargetWorkspace] {
         &[
+            TargetWorkspace::Guap,
+            TargetWorkspace::GuapKit,
             TargetWorkspace::Forensics2Rust,
             TargetWorkspace::Chrome2Rust,
             TargetWorkspace::Mail2Rust,
+            TargetWorkspace::Mail2Mail,
             TargetWorkspace::Android2Rust,
             TargetWorkspace::Winctl2Rust,
             TargetWorkspace::Net2Rust,
             TargetWorkspace::Sys2Rust,
             TargetWorkspace::Fs2Rust,
+            TargetWorkspace::Robocopy2Rust,
         ]
+    }
+
+    /// All 10 domain suites in the GUAP ecosystem.
+    pub fn domain_suites() -> &'static [TargetWorkspace] {
+        &[
+            TargetWorkspace::Forensics2Rust,
+            TargetWorkspace::Chrome2Rust,
+            TargetWorkspace::Mail2Rust,
+            TargetWorkspace::Mail2Mail,
+            TargetWorkspace::Android2Rust,
+            TargetWorkspace::Winctl2Rust,
+            TargetWorkspace::Net2Rust,
+            TargetWorkspace::Sys2Rust,
+            TargetWorkspace::Fs2Rust,
+            TargetWorkspace::Robocopy2Rust,
+        ]
+    }
+
+    pub fn is_python_workspace(self) -> bool {
+        matches!(self, TargetWorkspace::Mail2Mail)
     }
 
     pub fn dir_name(self) -> &'static str {
         match self {
             TargetWorkspace::All => "all",
+            TargetWorkspace::Guap => "guap",
             TargetWorkspace::GuapKit => "guap-kit",
             TargetWorkspace::Forensics2Rust => "forensics2rust",
             TargetWorkspace::Chrome2Rust => "chrome2rust",
             TargetWorkspace::Mail2Rust => "mail2rust",
+            TargetWorkspace::Mail2Mail => "mail2mail",
             TargetWorkspace::Android2Rust => "android2rust",
             TargetWorkspace::Winctl2Rust => "winctl2rust",
             TargetWorkspace::Net2Rust => "net2rust",
             TargetWorkspace::Sys2Rust => "sys2rust",
             TargetWorkspace::Fs2Rust => "fs2rust",
+            TargetWorkspace::Robocopy2Rust => "robocopy2rust",
         }
     }
 
     pub fn binary_name(self) -> Option<&'static str> {
         match self {
-            TargetWorkspace::All | TargetWorkspace::GuapKit => None,
+            TargetWorkspace::All | TargetWorkspace::GuapKit | TargetWorkspace::Mail2Mail => None,
+            TargetWorkspace::Guap => Some("guap"),
             TargetWorkspace::Forensics2Rust => Some("forensics2rust"),
             TargetWorkspace::Chrome2Rust => Some("chrome2rust"),
             TargetWorkspace::Mail2Rust => Some("mail2rust"),
@@ -131,21 +168,25 @@ impl TargetWorkspace {
             TargetWorkspace::Net2Rust => Some("net2rust"),
             TargetWorkspace::Sys2Rust => Some("sys2rust"),
             TargetWorkspace::Fs2Rust => Some("fs2rust"),
+            TargetWorkspace::Robocopy2Rust => Some("robocopy2rust"),
         }
     }
 
     pub fn parse(raw: &str) -> anyhow::Result<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "all" => Ok(TargetWorkspace::All),
+            "guap" => Ok(TargetWorkspace::Guap),
             "guap-kit" | "guap_kit" | "guapkit" => Ok(TargetWorkspace::GuapKit),
             "forensics2rust" => Ok(TargetWorkspace::Forensics2Rust),
             "chrome2rust" => Ok(TargetWorkspace::Chrome2Rust),
             "mail2rust" => Ok(TargetWorkspace::Mail2Rust),
+            "mail2mail" => Ok(TargetWorkspace::Mail2Mail),
             "android2rust" => Ok(TargetWorkspace::Android2Rust),
             "winctl2rust" => Ok(TargetWorkspace::Winctl2Rust),
             "net2rust" => Ok(TargetWorkspace::Net2Rust),
             "sys2rust" => Ok(TargetWorkspace::Sys2Rust),
             "fs2rust" => Ok(TargetWorkspace::Fs2Rust),
+            "robocopy2rust" => Ok(TargetWorkspace::Robocopy2Rust),
             other => anyhow::bail!("unknown target workspace '{other}'"),
         }
     }

@@ -40,3 +40,57 @@ fn test_catalog_tier_distribution_and_workspace_coverage() {
         );
     }
 }
+
+#[test]
+fn test_ecosystem_registry_includes_guap_robocopy_and_mail2mail() {
+    let all = TargetWorkspace::all_variants();
+    let eco = TargetWorkspace::ecosystem_workspaces();
+    let suites = TargetWorkspace::domain_suites();
+
+    assert_eq!(eco.len(), 12);
+    assert_eq!(suites.len(), 10);
+    assert_eq!(all.len(), 13);
+
+    for (raw, expected, expected_bin, is_python) in [
+        ("guap", TargetWorkspace::Guap, Some("guap"), false),
+        (
+            "robocopy2rust",
+            TargetWorkspace::Robocopy2Rust,
+            Some("robocopy2rust"),
+            false,
+        ),
+        ("mail2mail", TargetWorkspace::Mail2Mail, None, true),
+    ] {
+        let parsed = TargetWorkspace::parse(raw).expect("workspace should parse");
+        assert_eq!(parsed, expected);
+        assert_eq!(parsed.dir_name(), raw);
+        assert_eq!(parsed.to_string(), raw);
+        assert_eq!(parsed.binary_name(), expected_bin);
+        assert_eq!(parsed.is_python_workspace(), is_python);
+        assert!(all.contains(&expected));
+        assert!(eco.contains(&expected));
+    }
+
+    assert!(suites.contains(&TargetWorkspace::Robocopy2Rust));
+    assert!(suites.contains(&TargetWorkspace::Mail2Mail));
+    assert!(!suites.contains(&TargetWorkspace::Guap));
+
+    // Verify WorkspaceSession detects mail2mail via pyproject.toml and guap/robocopy2rust via Cargo.toml
+    let tmp = tempfile::TempDir::new().unwrap();
+    std::fs::create_dir_all(tmp.path().join("guap")).unwrap();
+    std::fs::write(tmp.path().join("guap/Cargo.toml"), "[workspace]\n").unwrap();
+    std::fs::create_dir_all(tmp.path().join("robocopy2rust")).unwrap();
+    std::fs::write(tmp.path().join("robocopy2rust/Cargo.toml"), "[workspace]\n").unwrap();
+    std::fs::create_dir_all(tmp.path().join("mail2mail")).unwrap();
+    std::fs::write(
+        tmp.path().join("mail2mail/pyproject.toml"),
+        "[project]\nname = \"mail2mail\"\n",
+    )
+    .unwrap();
+
+    let session = e2e_tiers::workspace::WorkspaceSession::new(tmp.path().to_path_buf(), true);
+    assert!(session.is_workspace_present(TargetWorkspace::Guap));
+    assert!(session.is_workspace_present(TargetWorkspace::Robocopy2Rust));
+    assert!(session.is_workspace_present(TargetWorkspace::Mail2Mail));
+    assert!(!session.is_workspace_present(TargetWorkspace::Fs2Rust));
+}

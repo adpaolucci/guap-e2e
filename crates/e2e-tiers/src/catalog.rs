@@ -3788,18 +3788,25 @@ static WS_MAIL_CHROME: &[TargetWorkspace] =
     &[TargetWorkspace::Mail2Rust, TargetWorkspace::Chrome2Rust];
 static WS_SYS_FS: &[TargetWorkspace] = &[TargetWorkspace::Sys2Rust, TargetWorkspace::Fs2Rust];
 
+static WS_GUAP: &[TargetWorkspace] = &[TargetWorkspace::Guap];
+static WS_ROBOCOPY: &[TargetWorkspace] = &[TargetWorkspace::Robocopy2Rust];
+static WS_MAIL2MAIL: &[TargetWorkspace] = &[TargetWorkspace::Mail2Mail];
+
 fn required_for_workspace(ws: TargetWorkspace) -> &'static [TargetWorkspace] {
     match ws {
         TargetWorkspace::All => WS_ALL,
+        TargetWorkspace::Guap => WS_GUAP,
         TargetWorkspace::GuapKit => WS_GUAP_KIT,
         TargetWorkspace::Forensics2Rust => WS_FORENSICS,
         TargetWorkspace::Chrome2Rust => WS_CHROME,
         TargetWorkspace::Mail2Rust => WS_MAIL,
+        TargetWorkspace::Mail2Mail => WS_MAIL2MAIL,
         TargetWorkspace::Android2Rust => WS_ANDROID,
         TargetWorkspace::Winctl2Rust => WS_WINCTL,
         TargetWorkspace::Net2Rust => WS_NET,
         TargetWorkspace::Sys2Rust => WS_SYS,
         TargetWorkspace::Fs2Rust => WS_FS,
+        TargetWorkspace::Robocopy2Rust => WS_ROBOCOPY,
     }
 }
 

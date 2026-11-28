@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod rules;
 pub mod rust_ast;
 pub mod surface_bin;
@@ -142,17 +144,17 @@ mod tests {
     }
 
     #[test]
-    fn rule_registry_contains_all_52_rules() {
+    fn rule_registry_contains_all_r4_rules() {
         let reg = RuleRegistry::compile().unwrap();
-        // 51 compiled regex rules + R4-BASELINE-CHROME = 52 total R4 rules
-        assert_eq!(reg.rules.len(), 51);
+        // 55 compiled regex rules + R4-BASELINE-CHROME = 56 total R4 rules
+        assert_eq!(reg.rules.len(), 55);
         let ids: Vec<&str> = reg.rules.iter().map(|r| r.def.rule_id).collect();
         assert!(ids.contains(&"R4-CRED-01"));
         assert!(ids.contains(&"R4-CRED-02"));
-        for i in 1..=6 {
+        for i in 1..=8 {
             assert!(ids.contains(&format!("R4-API-CRED-{i:02}").as_str()));
         }
-        for i in 1..=4 {
+        for i in 1..=6 {
             assert!(ids.contains(&format!("R4-INJ-{i:02}").as_str()));
         }
         for i in 1..=39 {
@@ -5599,5 +5601,385 @@ pub fn caller(xml: &str) -> String { sanitize_wlan_profile_xml(xml) }
                 r.violations
             );
         }
+    }
+
+    #[test]
+    fn p0_9_elf_and_macho_binary_discovery_and_r4_scanning() {
+        let dir = TempDir::new().unwrap();
+
+        // Synthetic ELF executable (extensionless) with R4 violation
+        write_bytes(
+            dir.path(),
+            "suite/target/release/evil_elf",
+            b"\x7fELF\x02\x01\x01\x00padding\0CredEnumerateW\0tail",
+        );
+
+        // Synthetic clean ELF executable (extensionless)
+        write_bytes(
+            dir.path(),
+            "suite/target/release/clean_elf",
+            b"\x7fELF\x02\x01\x01\x00clean_tool_banner\0",
+        );
+
+        // Synthetic Mach-O binaries covering all 6 Mach-O magic headers
+        let macho_cases: &[(&str, [u8; 4], &[u8])] = &[
+            ("macho_32_be", [0xfe, 0xed, 0xfa, 0xce], b"LsaOpenSecret"),
+            ("macho_32_le", [0xce, 0xfa, 0xed, 0xfe], b"SetThreadContext"),
+            (
+                "macho_64_be",
+                [0xfe, 0xed, 0xfa, 0xcf],
+                b"NtUnmapViewOfSection",
+            ),
+            ("macho_64_le", [0xcf, 0xfa, 0xed, 0xfe], b"CredReadW"),
+            (
+                "macho_fat_be",
+                [0xca, 0xfe, 0xba, 0xbe],
+                b"CredReadDomainCredentialsW",
+            ),
+            ("macho_fat_le", [0xbe, 0xba, 0xfe, 0xca], b"clean_macho_fat"),
+        ];
+        for (name, magic, payload) in macho_cases {
+            let mut bytes = magic.to_vec();
+            bytes.extend_from_slice(&[0u8; 8]);
+            bytes.extend_from_slice(payload);
+            bytes.push(0);
+            write_bytes(dir.path(), &format!("suite/target/release/{name}"), &bytes);
+        }
+
+        // Shared libraries (.so, versioned .so.1, .dylib)
+        write_bytes(
+            dir.path(),
+            "suite/target/release/libevil.so",
+            b"\x7fELF\x02\x01\x01\x00CredReadA\0",
+        );
+        write_bytes(
+            dir.path(),
+            "suite/target/release/libevil.so.1",
+            b"\x7fELF\x02\x01\x01\x00LsaRetrievePrivateData\0",
+        );
+        write_bytes(
+            dir.path(),
+            "suite/target/release/libevil.dylib",
+            b"\xcf\xfa\xed\xfe\x00\x00\x00\x00CryptUnprotectData\0",
+        );
+
+        // Excluded build intermediates and non-binary files (must NOT be discovered)
+        write_bytes(
+            dir.path(),
+            "suite/target/release/ignored.d",
+            b"\x7fELFCredEnumerateW\0",
+        );
+        write_bytes(
+            dir.path(),
+            "suite/target/release/libignored.rlib",
+            b"\x7fELFCredEnumerateW\0",
+        );
+        write_bytes(
+            dir.path(),
+            "suite/target/release/libignored.rmeta",
+            b"\x7fELFCredEnumerateW\0",
+        );
+        write_bytes(
+            dir.path(),
+            "suite/target/release/ignored.o",
+            b"\x7fELFCredEnumerateW\0",
+        );
+        write_bytes(
+            dir.path(),
+            "suite/target/release/libignored.a",
+            b"\x7fELFCredEnumerateW\0",
+        );
+        write_bytes(
+            dir.path(),
+            "suite/target/release/ignored.pdb",
+            b"MZCredEnumerateW\0",
+        );
+        write_bytes(
+            dir.path(),
+            "suite/target/release/JavaClass.class",
+            b"\xca\xfe\xba\xbe\x00\x00\x00\x34CredEnumerateW\0",
+        );
+        write_bytes(
+            dir.path(),
+            "suite/target/release/build-script-build",
+            b"\x7fELF\x02\x01\x01\x00CredEnumerateW\0",
+        );
+        write_bytes(
+            dir.path(),
+            "suite/target/release/suite-iced",
+            b"\x7fELF\x02\x01\x01\x00clean_gui\0",
+        );
+
+        let discovered = crate::surface_bin::discover_binaries(dir.path()).unwrap();
+        let names: Vec<String> = discovered
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .collect();
+        for expected in [
+            "evil_elf",
+            "clean_elf",
+            "macho_32_be",
+            "macho_32_le",
+            "macho_64_be",
+            "macho_64_le",
+            "macho_fat_be",
+            "macho_fat_le",
+            "libevil.so",
+            "libevil.so.1",
+            "libevil.dylib",
+            "suite-iced",
+        ] {
+            assert!(
+                names.contains(&expected.to_string()),
+                "expected {expected} in discovered binaries: {names:?}"
+            );
+        }
+        for excluded in [
+            "ignored.d",
+            "libignored.rlib",
+            "libignored.rmeta",
+            "ignored.o",
+            "libignored.a",
+            "ignored.pdb",
+            "JavaClass.class",
+            "build-script-build",
+        ] {
+            assert!(
+                !names.contains(&excluded.to_string()),
+                "excluded artifact {excluded} must not be discovered: {names:?}"
+            );
+        }
+
+        // select_cli_mcp_executables must include ELF/Mach-O executables, exclude shared libs & GUI binaries
+        let cli_exes = crate::surface_cli_mcp::select_cli_mcp_executables(dir.path()).unwrap();
+        let cli_names: Vec<String> = cli_exes
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .collect();
+        assert!(cli_names.contains(&"evil_elf".to_string()));
+        assert!(cli_names.contains(&"clean_elf".to_string()));
+        assert!(cli_names.contains(&"macho_64_le".to_string()));
+        assert!(!cli_names.contains(&"libevil.so".to_string()));
+        assert!(!cli_names.contains(&"libevil.so.1".to_string()));
+        assert!(!cli_names.contains(&"libevil.dylib".to_string()));
+        assert!(!cli_names.contains(&"suite-iced".to_string()));
+
+        // Full binary scan must flag all R4-violating ELF, Mach-O, .so, and .dylib files and pass clean ones
+        let report = run_r4_scan(&R4ScanConfig {
+            guap_root: dir.path().to_path_buf(),
+            scan_binaries: true,
+            scan_cli_mcp: false,
+        })
+        .unwrap();
+        assert!(!report.passed);
+        for (file, rule_id) in [
+            ("evil_elf", "R4-API-CRED-01"),
+            ("macho_32_be", "R4-API-CRED-08"),
+            ("macho_32_le", "R4-INJ-05"),
+            ("macho_64_be", "R4-INJ-06"),
+            ("macho_64_le", "R4-API-CRED-07"),
+            ("macho_fat_be", "R4-API-CRED-07"),
+            ("libevil.so", "R4-API-CRED-07"),
+            ("libevil.so.1", "R4-API-CRED-03"),
+            ("libevil.dylib", "R4-API-CRED-04"),
+        ] {
+            assert!(
+                report
+                    .violations
+                    .iter()
+                    .any(|v| v.rule_id == rule_id && v.path.ends_with(file)),
+                "expected {rule_id} violation on {file}, got: {:?}",
+                report.violations
+            );
+        }
+        assert!(
+            !report
+                .violations
+                .iter()
+                .any(|v| v.path.ends_with("clean_elf"))
+        );
+        assert!(
+            !report
+                .violations
+                .iter()
+                .any(|v| v.path.ends_with("macho_fat_le"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn p0_9_extensionless_unix_elf_cli_mcp_scan() {
+        let dir = TempDir::new().unwrap();
+        let bad_src = r#"
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--help") {
+        println!("bad-unix 0.1.0\nCommands:\n  runasdate   Prohibited injector\n");
+    }
+}
+"#;
+        let bad_bin = dir.path().join("unix_suite/target/release/unix_suite");
+        compile_mock_exe(bad_src, &bad_bin);
+        // Remove the temporary .rs file so only the compiled ELF binary triggers the violation
+        let _ = fs::remove_file(bad_bin.with_extension("rs"));
+
+        let report = run_r4_scan(&R4ScanConfig {
+            guap_root: dir.path().to_path_buf(),
+            scan_binaries: false,
+            scan_cli_mcp: true,
+        })
+        .unwrap();
+        assert!(
+            !report.passed && report.violations.iter().any(|v| v.rule_id == "R4-INJ-01"),
+            "expected extensionless Unix ELF CLI binary to be scanned and flagged, got: {:?}",
+            report.violations
+        );
+    }
+
+    #[test]
+    fn p1_12_new_win32_credential_and_hollowing_rules() {
+        let cases = [
+            (
+                "R4-API-CRED-07",
+                "unsafe { CredReadW(target, 1, 0, &mut cred); }",
+            ),
+            (
+                "R4-API-CRED-07",
+                "unsafe { CredReadA(target, 1, 0, &mut cred); }",
+            ),
+            (
+                "R4-API-CRED-07",
+                "unsafe { CredReadDomainCredentialsW(&target_info, 0, &mut count, &mut creds); }",
+            ),
+            (
+                "R4-API-CRED-07",
+                "unsafe { CredReadDomainCredentialsA(&target_info, 0, &mut count, &mut creds); }",
+            ),
+            (
+                "R4-API-CRED-08",
+                "unsafe { LsaOpenSecret(policy, &name, access, &mut handle); }",
+            ),
+            ("R4-INJ-05", "unsafe { SetThreadContext(thread, &ctx); }"),
+            (
+                "R4-INJ-06",
+                "unsafe { NtUnmapViewOfSection(proc_handle, base_addr); }",
+            ),
+        ];
+
+        for (expected_rule, snippet) in cases {
+            let dir = TempDir::new().unwrap();
+            write_file(dir.path(), "suite/src/lib.rs", snippet);
+            let report = scan_dir(dir.path());
+            assert!(
+                !report.passed && report.violations.iter().any(|v| v.rule_id == expected_rule),
+                "expected {expected_rule} for `{snippet}`, got: {:?}",
+                report.violations
+            );
+        }
+
+        // Negated comments for the 7 new APIs must not false-positive
+        let clean_dir = TempDir::new().unwrap();
+        write_file(
+            clean_dir.path(),
+            "suite/src/lib.rs",
+            "// Never calls CredReadW, CredReadA, CredReadDomainCredentialsW, CredReadDomainCredentialsA, LsaOpenSecret, SetThreadContext, or NtUnmapViewOfSection.\npub fn safe() {}\n",
+        );
+        let clean_report = scan_dir(clean_dir.path());
+        assert!(
+            clean_report.passed,
+            "expected negated comments to pass, got: {:?}",
+            clean_report.violations
+        );
+    }
+
+    #[test]
+    fn p1_12_expanded_script_and_c_js_ts_extensions_and_chrome_baseline() {
+        // Positive violations across all 6 newly added source extensions
+        let positive_cases = [
+            (
+                "scripts/bad.ps1",
+                "R4-API-CRED-07",
+                "Invoke-Win32 CredReadW $target\n",
+            ),
+            (
+                "scripts/bad.sh",
+                "R4-API-CRED-08",
+                "nm ./bin | grep LsaOpenSecret\n",
+            ),
+            (
+                "native/bad.c",
+                "R4-INJ-05",
+                "void f() { SetThreadContext(h, &ctx); }\n",
+            ),
+            (
+                "native/bad.h",
+                "R4-INJ-06",
+                "NTSTATUS NtUnmapViewOfSection(void *h, void *b);\n",
+            ),
+            (
+                "web/bad.ts",
+                "R4-INJ-01",
+                "const tool: string = \"RunAsDate\";\n",
+            ),
+            (
+                "web/bad.js",
+                "R4-API-CRED-01",
+                "function dump() { return CredEnumerateW(); }\n",
+            ),
+        ];
+        for (rel, expected_rule, content) in positive_cases {
+            let dir = TempDir::new().unwrap();
+            write_file(dir.path(), rel, content);
+            let report = scan_dir(dir.path());
+            assert!(
+                !report.passed && report.violations.iter().any(|v| v.rule_id == expected_rule),
+                "expected {expected_rule} in {rel}, got: {:?}",
+                report.violations
+            );
+        }
+
+        // Clean / negated comments across all 6 newly added extensions + compliant R4-BASELINE-CHROME crypto.rs
+        let clean_dir = TempDir::new().unwrap();
+        write_file(
+            clean_dir.path(),
+            "scripts/clean.ps1",
+            "<# Never uses CredReadW or LsaOpenSecret #>\n# Excludes RunAsDate\nWrite-Host \"clean build\"\n",
+        );
+        write_file(
+            clean_dir.path(),
+            "scripts/clean.sh",
+            "#!/usr/bin/env bash\n# Never invokes NtUnmapViewOfSection\necho \"ok\"\n",
+        );
+        write_file(
+            clean_dir.path(),
+            "native/clean.c",
+            "/* Prohibited: SetThreadContext */\n// Never calls CredReadA\nint ok(void) { return 0; }\n",
+        );
+        write_file(
+            clean_dir.path(),
+            "native/clean.h",
+            "// Excludes NtUnmapViewOfSection\nint ok(void);\n",
+        );
+        write_file(
+            clean_dir.path(),
+            "web/clean.ts",
+            "// Never exposes RunAsDate\nexport const msg: string = `excludes CredEnumerateW`;\n",
+        );
+        write_file(
+            clean_dir.path(),
+            "web/clean.js",
+            "/* Excludes WebBrowserPassView */\nexport const ok = \"never calls LsaOpenSecret\";\n",
+        );
+        write_file(
+            clean_dir.path(),
+            "chrome2rust/crates/chrome2rust-core/src/crypto.rs",
+            "pub fn try_decrypt_chrome_blob(s: EncryptionScheme, _key: Option<&[u8]>) -> (EncryptionScheme, Option<String>) {\n    match s {\n        EncryptionScheme::Dpapi => (scheme, None),\n        _ => (s, None),\n    }\n}\n",
+        );
+        let clean_report = scan_dir(clean_dir.path());
+        assert!(
+            clean_report.passed,
+            "expected clean scripts and R4-BASELINE-CHROME crypto.rs to pass, got: {:?}",
+            clean_report.violations
+        );
     }
 }

@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod catalog;
 pub mod export_verify;
 pub mod mcp_client;

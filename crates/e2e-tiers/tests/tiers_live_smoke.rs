@@ -102,6 +102,7 @@ fn test_live_smoke_guap_kit_unbuilt_and_built_suites_via_run_tiers() {
     }
 
     // 2) Built suites executed strictly end-to-end through run_tiers(Tier::all())
+    let probe_session = e2e_tiers::workspace::WorkspaceSession::new(root.clone(), true);
     for ws in [
         TargetWorkspace::Forensics2Rust,
         TargetWorkspace::Chrome2Rust,
@@ -112,6 +113,13 @@ fn test_live_smoke_guap_kit_unbuilt_and_built_suites_via_run_tiers() {
         TargetWorkspace::Sys2Rust,
         TargetWorkspace::Fs2Rust,
     ] {
+        if probe_session.find_existing_binary(ws).is_none() {
+            eprintln!(
+                "Skipping unbuilt suite {:?} live smoke (no target/debug or target/release binary)",
+                ws
+            );
+            continue;
+        }
         let report = run_tiers(&TierRunConfig {
             guap_root: root.clone(),
             fixtures: fixtures.clone(),
@@ -212,13 +220,14 @@ fn appliance_and_robocopy_live_smoke() {
             }),
         )
         .unwrap();
-    assert_eq!(safety_resp["result"]["isError"], json!(true));
-    let safety_msg = safety_resp["result"]["content"][0]["text"]
-        .as_str()
+    assert_eq!(safety_resp.pointer("/error/code"), Some(&json!(-32003)));
+    let safety_msg = safety_resp
+        .pointer("/error/message")
+        .and_then(Value::as_str)
         .unwrap_or("");
     assert!(
         safety_msg.contains("SAFETY REFUSAL"),
-        "expected SAFETY REFUSAL, got {safety_msg}"
+        "expected SAFETY REFUSAL in -32003 error message, got {safety_resp}"
     );
     robo_mcp.close().unwrap();
 
@@ -395,8 +404,8 @@ fn all_suites_mcp_annotations_and_jsonrpc_contract() {
             pkg_name: "chrome2rust-mcp",
             extra_args: &[],
             expected_total: 29,
-            expected_ro: 29,
-            expected_mut: 0,
+            expected_ro: 27,
+            expected_mut: 2,
         },
         SuiteMcpContractSpec {
             dir_name: "android2rust",
@@ -404,8 +413,8 @@ fn all_suites_mcp_annotations_and_jsonrpc_contract() {
             pkg_name: "android2rust-mcp",
             extra_args: &[],
             expected_total: 13,
-            expected_ro: 11,
-            expected_mut: 2,
+            expected_ro: 9,
+            expected_mut: 4,
         },
         SuiteMcpContractSpec {
             dir_name: "mail2rust",
@@ -413,8 +422,8 @@ fn all_suites_mcp_annotations_and_jsonrpc_contract() {
             pkg_name: "mail2rust-mcp",
             extra_args: &["--allow-mutating"],
             expected_total: 15,
-            expected_ro: 9,
-            expected_mut: 6,
+            expected_ro: 8,
+            expected_mut: 7,
         },
         SuiteMcpContractSpec {
             dir_name: "robocopy2rust",

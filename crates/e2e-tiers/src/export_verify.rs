@@ -24,8 +24,13 @@ pub struct CustodyManifestView {
     pub total_bytes: u64,
     pub merkle_root_sha256: String,
     pub merkle_root_sha512: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_merkle_root_sha256: Option<String>,
     pub leaves: Vec<CustodyLeafView>,
 }
+
+const RFC6962_LEAF_PREFIX: u8 = 0x00;
+const RFC6962_NODE_PREFIX: u8 = 0x01;
 
 pub fn encode_hex_lower(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -49,19 +54,27 @@ fn compute_merkle_root<D: Digest>(leaves: &[String]) -> String {
     }
     let mut layer: Vec<Vec<u8>> = leaves
         .iter()
-        .map(|leaf| D::digest(leaf.as_bytes()).to_vec())
+        .map(|leaf| {
+            let mut hasher = D::new();
+            hasher.update([RFC6962_LEAF_PREFIX]);
+            hasher.update(leaf.as_bytes());
+            hasher.finalize().to_vec()
+        })
         .collect();
     while layer.len() > 1 {
         let mut next = Vec::with_capacity(layer.len().div_ceil(2));
         for pair in layer.chunks(2) {
-            let mut hasher = D::new();
-            hasher.update(&pair[0]);
             if pair.len() == 2 {
-                hasher.update(&pair[1]);
-            } else {
+                let mut hasher = D::new();
+                hasher.update([RFC6962_NODE_PREFIX]);
                 hasher.update(&pair[0]);
+                hasher.update(&pair[1]);
+                next.push(hasher.finalize().to_vec());
+            } else {
+                // Promote unpaired trailing node directly without duplication
+                // so odd-count trees (e.g. [A, B, C]) never collide with [A, B, C, C].
+                next.push(pair[0].clone());
             }
-            next.push(hasher.finalize().to_vec());
         }
         layer = next;
     }
@@ -74,6 +87,25 @@ pub fn compute_merkle_root_sha256(leaves: &[String]) -> String {
 
 pub fn compute_merkle_root_sha512(leaves: &[String]) -> String {
     compute_merkle_root::<Sha512>(leaves)
+}
+
+fn encode_leaf_metadata(leaf: &CustodyLeafView) -> String {
+    format!(
+        "{}|{}:{}|{}|{}:{}|{}:{}",
+        leaf.index,
+        leaf.path.len(),
+        leaf.path,
+        leaf.size_bytes,
+        leaf.sha256.len(),
+        leaf.sha256,
+        leaf.sha512.len(),
+        leaf.sha512,
+    )
+}
+
+pub fn compute_metadata_merkle_root_sha256(leaves: &[CustodyLeafView]) -> String {
+    let encoded: Vec<String> = leaves.iter().map(encode_leaf_metadata).collect();
+    compute_merkle_root_sha256(&encoded)
 }
 
 pub fn verify_custody_manifest(
@@ -106,7 +138,12 @@ pub fn verify_custody_manifest(
         manifest.leaves.len()
     );
 
-    let sum_bytes: u64 = manifest.leaves.iter().map(|l| l.size_bytes).sum();
+    let mut sum_bytes: u64 = 0;
+    for leaf in &manifest.leaves {
+        sum_bytes = sum_bytes
+            .checked_add(leaf.size_bytes)
+            .context("CustodyManifest.total_bytes overflow while summing leaf sizes")?;
+    }
     ensure!(
         manifest.total_bytes == sum_bytes,
         "CustodyManifest.total_bytes ({}) != sum(leaves.size_bytes) ({})",
@@ -196,6 +233,16 @@ pub fn verify_custody_manifest(
         manifest.merkle_root_sha512,
         expected_512
     );
+
+    if let Some(ref declared_meta_root) = manifest.metadata_merkle_root_sha256 {
+        let expected_meta = compute_metadata_merkle_root_sha256(&manifest.leaves);
+        ensure!(
+            declared_meta_root == &expected_meta,
+            "metadata_merkle_root_sha256 mismatch: manifest={} expected={}",
+            declared_meta_root,
+            expected_meta
+        );
+    }
 
     Ok(manifest)
 }
@@ -539,10 +586,63 @@ pub fn build_sample_custody_manifest(
         total_bytes,
         merkle_root_sha256: compute_merkle_root_sha256(&sha256_leaves),
         merkle_root_sha512: compute_merkle_root_sha512(&sha512_leaves),
+        metadata_merkle_root_sha256: Some(compute_metadata_merkle_root_sha256(&leaves)),
         leaves,
     };
     if manifest.leaves.is_empty() {
         bail!("expected at least one artifact leaf");
     }
     Ok(serde_json::to_vec_pretty(&manifest)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc6962_merkle_domain_separation_and_odd_promotion() {
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let c = "c".repeat(64);
+
+        // Single leaf uses 0x00 domain prefix (not raw SHA-256(leaf))
+        let mut h = Sha256::new();
+        h.update([0x00u8]);
+        h.update(a.as_bytes());
+        assert_eq!(
+            compute_merkle_root_sha256(std::slice::from_ref(&a)),
+            encode_hex_lower(&h.finalize())
+        );
+
+        // Odd-node promotion: [A, B, C] != [A, B, C, C]
+        let r3 = compute_merkle_root_sha256(&[a.clone(), b.clone(), c.clone()]);
+        let r4 = compute_merkle_root_sha256(&[a, b, c.clone(), c]);
+        assert_ne!(r3, r4);
+    }
+
+    #[test]
+    fn verify_custody_manifest_checks_metadata_merkle_root() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let art = tmp.path().join("report.csv");
+        std::fs::write(&art, b"col1,col2\n1,2\n").unwrap();
+
+        let bytes = build_sample_custody_manifest("guap-test", "0.1.0", &[&art]).unwrap();
+        let view = verify_custody_manifest(&bytes, true).unwrap();
+        assert!(view.metadata_merkle_root_sha256.is_some());
+
+        // Tamper metadata_merkle_root_sha256 -> must fail
+        let mut bad: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        bad["metadata_merkle_root_sha256"] = serde_json::json!("f".repeat(64));
+        let bad_bytes = serde_json::to_vec(&bad).unwrap();
+        assert!(verify_custody_manifest(&bad_bytes, false).is_err());
+
+        // Legacy manifest without metadata_merkle_root_sha256 -> still accepted
+        let mut legacy: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("metadata_merkle_root_sha256");
+        let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
+        assert!(verify_custody_manifest(&legacy_bytes, false).is_ok());
+    }
 }

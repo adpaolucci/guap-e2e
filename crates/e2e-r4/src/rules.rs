@@ -211,7 +211,31 @@ pub fn all_rule_defs() -> Vec<RuleDef> {
             allow_negation_in_comments: true,
             allow_negation_in_strings: true,
         },
-        // 9..12. DLL Injection & API Hooking Rules (R4-INJ-01..04)
+        RuleDef {
+            rule_id: "R4-API-CRED-07",
+            category: "credential_api",
+            description: "Windows Credential Manager read APIs (CredReadW/A, CredReadDomainCredentialsW/A)",
+            kind: RuleKind::Standard,
+            inner_pattern: r"cred[-_ ]?read(?:[-_ ]?domain[-_ ]?credentials(?:[-_ ]?[wa]|[wa])?|[-_ ]?[wa]|[wa])",
+            binary_inner_pattern: Some(
+                r"cred[-_ ]?read(?:[-_ ]?domain[-_ ]?credentials(?:[-_ ]?[wa]|[wa])?|[-_ ]?[wa]|[wa])",
+            ),
+            case_sensitive: false,
+            allow_negation_in_comments: true,
+            allow_negation_in_strings: true,
+        },
+        RuleDef {
+            rule_id: "R4-API-CRED-08",
+            category: "credential_api",
+            description: "LSA secret handle open API (LsaOpenSecret)",
+            kind: RuleKind::Standard,
+            inner_pattern: r"lsa[-_ ]?open[-_ ]?secret",
+            binary_inner_pattern: Some(r"lsa[-_ ]?open[-_ ]?secret"),
+            case_sensitive: false,
+            allow_negation_in_comments: true,
+            allow_negation_in_strings: true,
+        },
+        // 11..16. DLL Injection, Hooking & Process Hollowing Rules (R4-INJ-01..06)
         RuleDef {
             rule_id: "R4-INJ-01",
             category: "injection_tool",
@@ -262,7 +286,31 @@ pub fn all_rule_defs() -> Vec<RuleDef> {
             allow_negation_in_comments: true,
             allow_negation_in_strings: true,
         },
-        // 13..51. All 39 Retired Legacy Tools (R4-LEGACY-01..39)
+        RuleDef {
+            rule_id: "R4-INJ-05",
+            category: "injection_api",
+            description: "Thread context hijacking / process hollowing API (SetThreadContext)",
+            kind: RuleKind::Standard,
+            inner_pattern: r"(?:wow64[-_ ]?)?set[-_ ]?thread[-_ ]?context|nt[-_ ]?set[-_ ]?context[-_ ]?thread",
+            binary_inner_pattern: Some(
+                r"(?:wow64[-_ ]?)?set[-_ ]?thread[-_ ]?context|nt[-_ ]?set[-_ ]?context[-_ ]?thread",
+            ),
+            case_sensitive: false,
+            allow_negation_in_comments: true,
+            allow_negation_in_strings: true,
+        },
+        RuleDef {
+            rule_id: "R4-INJ-06",
+            category: "injection_api",
+            description: "Process hollowing section unmapping API (NtUnmapViewOfSection / ZwUnmapViewOfSection)",
+            kind: RuleKind::Standard,
+            inner_pattern: r"(?:nt|zw)[-_ ]?unmap[-_ ]?view[-_ ]?of[-_ ]?section",
+            binary_inner_pattern: Some(r"(?:nt|zw)[-_ ]?unmap[-_ ]?view[-_ ]?of[-_ ]?section"),
+            case_sensitive: false,
+            allow_negation_in_comments: true,
+            allow_negation_in_strings: true,
+        },
+        // 17..55. All 39 Retired Legacy Tools (R4-LEGACY-01..39)
         legacy_rule(
             "R4-LEGACY-01",
             "IECacheView",

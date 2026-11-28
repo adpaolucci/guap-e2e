@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -54,7 +56,7 @@ struct CliArgs {
     #[arg(long = "all")]
     all: bool,
 
-    /// Target workspace filter (all|guap-kit|forensics2rust|chrome2rust|mail2rust|android2rust|winctl2rust|net2rust|sys2rust|fs2rust).
+    /// Target workspace filter (all|guap|guap-kit|forensics2rust|chrome2rust|mail2rust|mail2mail|android2rust|winctl2rust|net2rust|sys2rust|fs2rust|robocopy2rust).
     #[arg(long = "target", default_value = "all")]
     target: String,
 

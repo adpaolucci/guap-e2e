@@ -740,6 +740,32 @@ pub fn scan_fs(guap_root: &Path, registry: &RuleRegistry) -> Result<FsScanStats>
                     .with_context(|| format!("reading {}", path.display()))?;
                 scan_python_file(path, &content, registry, &mut violations);
             }
+            "ps1" => {
+                files_scanned += 1;
+                let content = fs::read_to_string(path)
+                    .with_context(|| format!("reading {}", path.display()))?;
+                scan_shell_or_ps1_file(path, true, &content, registry, &mut violations);
+            }
+            "sh" => {
+                files_scanned += 1;
+                let content = fs::read_to_string(path)
+                    .with_context(|| format!("reading {}", path.display()))?;
+                scan_shell_or_ps1_file(path, false, &content, registry, &mut violations);
+            }
+            "c" | "h" | "ts" | "js" => {
+                files_scanned += 1;
+                let content = fs::read_to_string(path)
+                    .with_context(|| format!("reading {}", path.display()))?;
+                let is_js_ts = matches!(ext.as_str(), "ts" | "js");
+                scan_c_like_file(
+                    path,
+                    ext.as_str(),
+                    is_js_ts,
+                    &content,
+                    registry,
+                    &mut violations,
+                );
+            }
             "json" => {
                 files_scanned += 1;
                 let content = fs::read_to_string(path)
@@ -2385,6 +2411,502 @@ fn scan_python_file(
                 line: Some(line_no),
                 matched_symbol: matched,
                 detail: format!("Python source violation: {}", rule.def.description),
+            });
+        }
+    }
+}
+
+#[derive(Default)]
+struct CLikeLexerState {
+    in_block_comment: bool,
+    active_block_comment_id: Option<usize>,
+    next_block_comment_id: usize,
+    in_template_literal: bool,
+}
+
+fn lex_c_like_line(line: &str, allow_backtick: bool, state: &mut CLikeLexerState) -> Vec<Span> {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut spans = Vec::new();
+
+    while i < len {
+        if state.in_block_comment {
+            let start = i;
+            let bc_id = state.active_block_comment_id;
+            while i < len {
+                if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    i += 2;
+                    state.in_block_comment = false;
+                    state.active_block_comment_id = None;
+                    break;
+                }
+                i += 1;
+            }
+            spans.push(Span {
+                start,
+                end: i,
+                is_string: false,
+                is_comment: true,
+                block_comment_id: bc_id,
+            });
+            continue;
+        }
+
+        if state.in_template_literal {
+            let start = i;
+            while i < len {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(len);
+                    continue;
+                }
+                if bytes[i] == b'`' {
+                    i += 1;
+                    state.in_template_literal = false;
+                    break;
+                }
+                i += 1;
+            }
+            spans.push(Span {
+                start,
+                end: i,
+                is_string: true,
+                is_comment: false,
+                block_comment_id: None,
+            });
+            continue;
+        }
+
+        let code_start = i;
+        while i < len {
+            if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                if i > code_start {
+                    spans.push(Span {
+                        start: code_start,
+                        end: i,
+                        is_string: false,
+                        is_comment: false,
+                        block_comment_id: None,
+                    });
+                }
+                spans.push(Span {
+                    start: i,
+                    end: len,
+                    is_string: false,
+                    is_comment: true,
+                    block_comment_id: None,
+                });
+                i = len;
+                break;
+            }
+            if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                if i > code_start {
+                    spans.push(Span {
+                        start: code_start,
+                        end: i,
+                        is_string: false,
+                        is_comment: false,
+                        block_comment_id: None,
+                    });
+                }
+                let c_start = i;
+                let bc_id = state.next_block_comment_id;
+                state.next_block_comment_id += 1;
+                state.in_block_comment = true;
+                state.active_block_comment_id = Some(bc_id);
+                i += 2;
+                while i < len {
+                    if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        i += 2;
+                        state.in_block_comment = false;
+                        state.active_block_comment_id = None;
+                        break;
+                    }
+                    i += 1;
+                }
+                spans.push(Span {
+                    start: c_start,
+                    end: i,
+                    is_string: false,
+                    is_comment: true,
+                    block_comment_id: Some(bc_id),
+                });
+                break;
+            }
+            if bytes[i] == b'"' || bytes[i] == b'\'' {
+                if i > code_start {
+                    spans.push(Span {
+                        start: code_start,
+                        end: i,
+                        is_string: false,
+                        is_comment: false,
+                        block_comment_id: None,
+                    });
+                }
+                let q = bytes[i];
+                let s_start = i;
+                i += 1;
+                while i < len {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(len);
+                        continue;
+                    }
+                    if bytes[i] == q {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                spans.push(Span {
+                    start: s_start,
+                    end: i,
+                    is_string: true,
+                    is_comment: false,
+                    block_comment_id: None,
+                });
+                break;
+            }
+            if allow_backtick && bytes[i] == b'`' {
+                if i > code_start {
+                    spans.push(Span {
+                        start: code_start,
+                        end: i,
+                        is_string: false,
+                        is_comment: false,
+                        block_comment_id: None,
+                    });
+                }
+                let s_start = i;
+                i += 1;
+                state.in_template_literal = true;
+                while i < len {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(len);
+                        continue;
+                    }
+                    if bytes[i] == b'`' {
+                        i += 1;
+                        state.in_template_literal = false;
+                        break;
+                    }
+                    i += 1;
+                }
+                spans.push(Span {
+                    start: s_start,
+                    end: i,
+                    is_string: true,
+                    is_comment: false,
+                    block_comment_id: None,
+                });
+                break;
+            }
+            i += 1;
+            if i == len && i > code_start {
+                spans.push(Span {
+                    start: code_start,
+                    end: i,
+                    is_string: false,
+                    is_comment: false,
+                    block_comment_id: None,
+                });
+            }
+        }
+    }
+
+    spans
+}
+
+fn scan_c_like_file(
+    path: &Path,
+    ext_label: &str,
+    allow_backtick: bool,
+    content: &str,
+    registry: &RuleRegistry,
+    violations: &mut Vec<R4Violation>,
+) {
+    let file_has_audio_context = registry.acm_audio_context_regex.is_match(content);
+    let lines: Vec<&str> = content.lines().collect();
+    let mut state = CLikeLexerState::default();
+    let mut line_spans: Vec<Vec<Span>> = Vec::with_capacity(lines.len());
+    for line in &lines {
+        line_spans.push(lex_c_like_line(line, allow_backtick, &mut state));
+    }
+    let block_comment_negated = compute_block_comment_negated(&lines, &line_spans, registry);
+
+    for (idx, line) in lines.iter().enumerate() {
+        let line_no = idx + 1;
+        let spans = &line_spans[idx];
+        for (rule_idx, m_start, m_end, matched) in registry.scan_all_source_matches(line) {
+            let rule = &registry.rules[rule_idx];
+            let Some(span) = span_for_byte(spans, m_start) else {
+                continue;
+            };
+            if span.is_comment {
+                if rule.def.allow_negation_in_comments
+                    && (registry.is_negated_text(&line[span.start..span.end])
+                        || span
+                            .block_comment_id
+                            .is_some_and(|id| block_comment_negated.contains(&id)))
+                {
+                    continue;
+                }
+            } else if span.is_string && rule.def.allow_negation_in_strings {
+                let str_slice = &line[span.start..span.end];
+                let rel_start = m_start.saturating_sub(span.start);
+                let rel_end = m_end.saturating_sub(span.start).min(str_slice.len());
+                if crate::surface_cli_mcp::is_negated_exclusion_at_span_with_fs(
+                    str_slice,
+                    rel_start,
+                    rel_end,
+                    rule.def.rule_id,
+                    &matched,
+                    true,
+                ) {
+                    continue;
+                }
+            }
+            if rule.def.kind == RuleKind::ApiCredPek && matched.eq_ignore_ascii_case("PEK") {
+                let start_w = idx.saturating_sub(2);
+                let end_w = (idx + 3).min(lines.len());
+                let window = lines[start_w..end_w].join("\n");
+                if !registry.pek_context_regex.is_match(&window) {
+                    continue;
+                }
+            }
+            if rule.def.kind == RuleKind::LegacyAcm
+                && matched.eq_ignore_ascii_case("acm")
+                && (registry.acm_audio_context_regex.is_match(line) || file_has_audio_context)
+            {
+                continue;
+            }
+            violations.push(R4Violation {
+                category: rule.def.category.to_string(),
+                rule_id: rule.def.rule_id.to_string(),
+                path: path.to_path_buf(),
+                line: Some(line_no),
+                matched_symbol: matched,
+                detail: format!(
+                    "{} source violation: {}",
+                    ext_label.to_ascii_uppercase(),
+                    rule.def.description
+                ),
+            });
+        }
+    }
+}
+
+#[derive(Default)]
+struct ShellPs1LexerState {
+    in_ps1_block_comment: bool,
+    active_block_comment_id: Option<usize>,
+    next_block_comment_id: usize,
+}
+
+fn lex_shell_or_ps1_line(line: &str, is_ps1: bool, state: &mut ShellPs1LexerState) -> Vec<Span> {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut spans = Vec::new();
+    let esc_byte = if is_ps1 { b'`' } else { b'\\' };
+
+    while i < len {
+        if state.in_ps1_block_comment {
+            let start = i;
+            let bc_id = state.active_block_comment_id;
+            while i < len {
+                if i + 1 < len && bytes[i] == b'#' && bytes[i + 1] == b'>' {
+                    i += 2;
+                    state.in_ps1_block_comment = false;
+                    state.active_block_comment_id = None;
+                    break;
+                }
+                i += 1;
+            }
+            spans.push(Span {
+                start,
+                end: i,
+                is_string: false,
+                is_comment: true,
+                block_comment_id: bc_id,
+            });
+            continue;
+        }
+
+        let code_start = i;
+        while i < len {
+            if is_ps1 && i + 1 < len && bytes[i] == b'<' && bytes[i + 1] == b'#' {
+                if i > code_start {
+                    spans.push(Span {
+                        start: code_start,
+                        end: i,
+                        is_string: false,
+                        is_comment: false,
+                        block_comment_id: None,
+                    });
+                }
+                let c_start = i;
+                let bc_id = state.next_block_comment_id;
+                state.next_block_comment_id += 1;
+                state.in_ps1_block_comment = true;
+                state.active_block_comment_id = Some(bc_id);
+                i += 2;
+                while i < len {
+                    if i + 1 < len && bytes[i] == b'#' && bytes[i + 1] == b'>' {
+                        i += 2;
+                        state.in_ps1_block_comment = false;
+                        state.active_block_comment_id = None;
+                        break;
+                    }
+                    i += 1;
+                }
+                spans.push(Span {
+                    start: c_start,
+                    end: i,
+                    is_string: false,
+                    is_comment: true,
+                    block_comment_id: Some(bc_id),
+                });
+                break;
+            }
+            if bytes[i] == b'#' {
+                if i > code_start {
+                    spans.push(Span {
+                        start: code_start,
+                        end: i,
+                        is_string: false,
+                        is_comment: false,
+                        block_comment_id: None,
+                    });
+                }
+                spans.push(Span {
+                    start: i,
+                    end: len,
+                    is_string: false,
+                    is_comment: true,
+                    block_comment_id: None,
+                });
+                i = len;
+                break;
+            }
+            if bytes[i] == b'"' || bytes[i] == b'\'' {
+                if i > code_start {
+                    spans.push(Span {
+                        start: code_start,
+                        end: i,
+                        is_string: false,
+                        is_comment: false,
+                        block_comment_id: None,
+                    });
+                }
+                let q = bytes[i];
+                let s_start = i;
+                i += 1;
+                while i < len {
+                    if q == b'"' && bytes[i] == esc_byte {
+                        i = (i + 2).min(len);
+                        continue;
+                    }
+                    if bytes[i] == q {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                spans.push(Span {
+                    start: s_start,
+                    end: i,
+                    is_string: true,
+                    is_comment: false,
+                    block_comment_id: None,
+                });
+                break;
+            }
+            i += 1;
+            if i == len && i > code_start {
+                spans.push(Span {
+                    start: code_start,
+                    end: i,
+                    is_string: false,
+                    is_comment: false,
+                    block_comment_id: None,
+                });
+            }
+        }
+    }
+
+    spans
+}
+
+fn scan_shell_or_ps1_file(
+    path: &Path,
+    is_ps1: bool,
+    content: &str,
+    registry: &RuleRegistry,
+    violations: &mut Vec<R4Violation>,
+) {
+    let file_has_audio_context = registry.acm_audio_context_regex.is_match(content);
+    let label = if is_ps1 { "PowerShell" } else { "Shell" };
+    let lines: Vec<&str> = content.lines().collect();
+    let mut state = ShellPs1LexerState::default();
+    let mut line_spans: Vec<Vec<Span>> = Vec::with_capacity(lines.len());
+    for line in &lines {
+        line_spans.push(lex_shell_or_ps1_line(line, is_ps1, &mut state));
+    }
+    let block_comment_negated = compute_block_comment_negated(&lines, &line_spans, registry);
+
+    for (idx, line) in lines.iter().enumerate() {
+        let line_no = idx + 1;
+        let spans = &line_spans[idx];
+        for (rule_idx, m_start, m_end, matched) in registry.scan_all_source_matches(line) {
+            let rule = &registry.rules[rule_idx];
+            let Some(span) = span_for_byte(spans, m_start) else {
+                continue;
+            };
+            if span.is_comment {
+                if rule.def.allow_negation_in_comments
+                    && (registry.is_negated_text(&line[span.start..span.end])
+                        || span
+                            .block_comment_id
+                            .is_some_and(|id| block_comment_negated.contains(&id)))
+                {
+                    continue;
+                }
+            } else if span.is_string && rule.def.allow_negation_in_strings {
+                let str_slice = &line[span.start..span.end];
+                let rel_start = m_start.saturating_sub(span.start);
+                let rel_end = m_end.saturating_sub(span.start).min(str_slice.len());
+                if crate::surface_cli_mcp::is_negated_exclusion_at_span_with_fs(
+                    str_slice,
+                    rel_start,
+                    rel_end,
+                    rule.def.rule_id,
+                    &matched,
+                    true,
+                ) {
+                    continue;
+                }
+            }
+            if rule.def.kind == RuleKind::ApiCredPek && matched.eq_ignore_ascii_case("PEK") {
+                let start_w = idx.saturating_sub(2);
+                let end_w = (idx + 3).min(lines.len());
+                let window = lines[start_w..end_w].join("\n");
+                if !registry.pek_context_regex.is_match(&window) {
+                    continue;
+                }
+            }
+            if rule.def.kind == RuleKind::LegacyAcm
+                && matched.eq_ignore_ascii_case("acm")
+                && (registry.acm_audio_context_regex.is_match(line) || file_has_audio_context)
+            {
+                continue;
+            }
+            violations.push(R4Violation {
+                category: rule.def.category.to_string(),
+                rule_id: rule.def.rule_id.to_string(),
+                path: path.to_path_buf(),
+                line: Some(line_no),
+                matched_symbol: matched,
+                detail: format!("{label} script violation: {}", rule.def.description),
             });
         }
     }

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::R4Violation;
 use crate::rules::{RuleKind, RuleRegistry};
-use crate::surface_bin::discover_binaries;
+use crate::surface_bin::{discover_binaries, has_elf_or_macho_magic, is_shared_library_path};
 
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -103,16 +103,19 @@ fn combine_stdout_stderr(out: &RunOutput) -> String {
     }
 }
 
-fn select_cli_mcp_executables(guap_root: &Path) -> Result<Vec<PathBuf>> {
+pub(crate) fn select_cli_mcp_executables(guap_root: &Path) -> Result<Vec<PathBuf>> {
     let all_bins = discover_binaries(guap_root)?;
     let mut selected: BTreeSet<PathBuf> = BTreeSet::new();
 
     for path in all_bins {
+        if is_shared_library_path(&path) {
+            continue;
+        }
         let ext = path
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        if ext != "exe" {
+        if ext != "exe" && !has_elf_or_macho_magic(&path) {
             continue;
         }
         let stem_lower = path

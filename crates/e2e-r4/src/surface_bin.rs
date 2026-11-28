@@ -14,6 +14,59 @@ use crate::surface_fs::is_skipped_dir_name;
 const CHUNK_SIZE: usize = 4 * 1024 * 1024;
 const OVERLAP_SIZE: usize = 4096;
 
+const EXCLUDED_BINARY_EXTENSIONS: &[&str] = &[
+    "d", "rlib", "rmeta", "o", "obj", "a", "pdb", "lib", "exp", "ilk", "bc", "class", "jar", "rs",
+    "py", "sh", "ps1", "c", "h", "cpp", "hpp", "ts", "js", "json", "toml", "yaml", "yml", "md",
+    "txt", "lock", "xml", "html", "css", "csv", "tsv", "sql", "sqlite", "db", "png", "jpg", "jpeg",
+    "ico", "svg", "zip", "gz", "tar", "manifest", "rc", "res", "log", "jsonl", "evt", "evtx",
+    "pcap", "pcapng", "etl",
+];
+
+pub(crate) fn is_elf_or_macho_magic(magic: [u8; 4]) -> bool {
+    magic == *b"\x7fELF"
+        || matches!(
+            u32::from_be_bytes(magic),
+            0xfeed_face | 0xcefa_edfe | 0xfeed_facf | 0xcffa_edfe | 0xcafe_babe | 0xbeba_feca
+        )
+}
+
+pub(crate) fn has_elf_or_macho_magic(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).is_ok() && is_elf_or_macho_magic(magic)
+}
+
+pub(crate) fn is_versioned_shared_object(file_name_lower: &str) -> bool {
+    let Some((_, suffix)) = file_name_lower.split_once(".so.") else {
+        return false;
+    };
+    !suffix.is_empty()
+        && suffix
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub(crate) fn is_shared_library_path(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(ext.as_str(), "dll" | "so" | "dylib") {
+        return true;
+    }
+    let file_name_lower = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    is_versioned_shared_object(&file_name_lower)
+}
+
+fn is_build_script_intermediate(file_name_lower: &str) -> bool {
+    file_name_lower.starts_with("build-script-") || file_name_lower.starts_with("build_script_")
+}
+
 pub fn discover_binaries(guap_root: &Path) -> Result<Vec<PathBuf>> {
     let mut binaries = Vec::new();
 
@@ -27,13 +80,26 @@ pub fn discover_binaries(guap_root: &Path) -> Result<Vec<PathBuf>> {
         if !entry.file_type().is_file() {
             continue;
         }
-        let ext = entry
-            .path()
+        let path = entry.path();
+        let file_name_lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if is_build_script_intermediate(&file_name_lower) {
+            continue;
+        }
+        let ext = path
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        if ext == "exe" || ext == "dll" {
-            binaries.push(entry.path().to_path_buf());
+        if matches!(ext.as_str(), "exe" | "dll" | "so" | "dylib")
+            || is_versioned_shared_object(&file_name_lower)
+        {
+            binaries.push(path.to_path_buf());
+            continue;
+        }
+        if !ext.is_empty() && EXCLUDED_BINARY_EXTENSIONS.contains(&ext.as_str()) {
+            continue;
+        }
+        if has_elf_or_macho_magic(path) {
+            binaries.push(path.to_path_buf());
         }
     }
 

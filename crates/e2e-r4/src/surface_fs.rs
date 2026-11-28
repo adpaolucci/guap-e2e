@@ -55,13 +55,32 @@ pub fn is_skipped_dir_name(name: &str) -> bool {
     SKIP_DIRS.iter().any(|skip| name.eq_ignore_ascii_case(skip))
 }
 
-fn should_visit(entry: &DirEntry) -> bool {
+pub fn is_excluded_dir(
+    guap_root: &Path,
+    entry_path: &Path,
+    name: &str,
+    extra_excludes: &HashSet<String>,
+) -> bool {
+    if is_skipped_dir_name(name) {
+        return true;
+    }
+    if extra_excludes.is_empty() {
+        return false;
+    }
+    if extra_excludes.contains(&name.to_ascii_lowercase()) {
+        return true;
+    }
+    let rel_lower = normalize_rel_path(guap_root, entry_path).to_ascii_lowercase();
+    extra_excludes.contains(&rel_lower)
+}
+
+fn should_visit(guap_root: &Path, entry: &DirEntry, extra_excludes: &HashSet<String>) -> bool {
     if entry.depth() == 0 {
         return true;
     }
     if entry.file_type().is_dir() {
         let name = entry.file_name().to_string_lossy();
-        return !is_skipped_dir_name(&name);
+        return !is_excluded_dir(guap_root, entry.path(), &name, extra_excludes);
     }
     true
 }
@@ -636,6 +655,14 @@ fn compute_block_comment_negated(
 }
 
 pub fn scan_fs(guap_root: &Path, registry: &RuleRegistry) -> Result<FsScanStats> {
+    scan_fs_with_excludes(guap_root, registry, &HashSet::new())
+}
+
+pub fn scan_fs_with_excludes(
+    guap_root: &Path,
+    registry: &RuleRegistry,
+    extra_excludes: &HashSet<String>,
+) -> Result<FsScanStats> {
     let mut files_scanned = 0usize;
     let mut crates_scanned = 0usize;
     let mut violations = Vec::new();
@@ -658,7 +685,7 @@ pub fn scan_fs(guap_root: &Path, registry: &RuleRegistry) -> Result<FsScanStats>
     for entry in WalkDir::new(guap_root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(should_visit)
+        .filter_entry(|e| should_visit(guap_root, e, extra_excludes))
     {
         let entry = entry.with_context(|| format!("walking {}", guap_root.display()))?;
         let path = entry.path();
@@ -2190,29 +2217,26 @@ fn is_line_negated_at_pos(
 fn has_top_level_python_boolean_joiner(stmt: &str) -> bool {
     let bytes = stmt.as_bytes();
     let mut depth = 0usize;
-    let mut quote: Option<u8> = None;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
+    let mut quote: Option<char> = None;
+    let mut iter = stmt.char_indices();
+    while let Some((i, ch)) = iter.next() {
         if let Some(q) = quote {
-            if b == b'\\' {
-                i += 2;
+            if ch == '\\' {
+                let _ = iter.next();
                 continue;
             }
-            if b == q {
+            if ch == q {
                 quote = None;
             }
-            i += 1;
             continue;
         }
-        if matches!(b, b'"' | b'\'') {
-            quote = Some(b);
-            i += 1;
+        if matches!(ch, '"' | '\'') {
+            quote = Some(ch);
             continue;
         }
-        if matches!(b, b'(' | b'[' | b'{') {
+        if matches!(ch, '(' | '[' | '{') {
             depth += 1;
-        } else if matches!(b, b')' | b']' | b'}') {
+        } else if matches!(ch, ')' | ']' | '}') {
             depth = depth.saturating_sub(1);
         } else if depth == 0 {
             let rest = &stmt[i..];
@@ -2223,7 +2247,6 @@ fn has_top_level_python_boolean_joiner(stmt: &str) -> bool {
                 return true;
             }
         }
-        i += 1;
     }
     false
 }
@@ -2422,6 +2445,109 @@ struct CLikeLexerState {
     active_block_comment_id: Option<usize>,
     next_block_comment_id: usize,
     in_template_literal: bool,
+    /// Stack of open `{` brace depths inside `${ ... }` template expressions.
+    template_expr_braces: Vec<usize>,
+}
+
+fn advance_escaped_char(line: &str, escape_pos: usize) -> usize {
+    let next = escape_pos + 1;
+    if next >= line.len() {
+        return line.len();
+    }
+    next + line[next..].chars().next().map_or(0, char::len_utf8)
+}
+
+fn can_start_js_regex(code_before: &str) -> bool {
+    let trimmed = code_before.trim_end();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let last = *trimmed.as_bytes().last().unwrap_or(&b' ');
+    if matches!(
+        last,
+        b'(' | b'['
+            | b'{'
+            | b','
+            | b';'
+            | b':'
+            | b'='
+            | b'!'
+            | b'?'
+            | b'&'
+            | b'|'
+            | b'^'
+            | b'~'
+            | b'+'
+            | b'-'
+            | b'*'
+            | b'%'
+            | b'<'
+            | b'>'
+    ) {
+        return true;
+    }
+    if last.is_ascii_alphabetic() || last == b'_' || last == b'$' {
+        let kw_start = trimmed
+            .as_bytes()
+            .iter()
+            .rposition(|&b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b'$'))
+            .map(|idx| idx + 1)
+            .unwrap_or(0);
+        let word = &trimmed[kw_start..];
+        return matches!(
+            word,
+            "return"
+                | "case"
+                | "throw"
+                | "in"
+                | "of"
+                | "typeof"
+                | "void"
+                | "delete"
+                | "new"
+                | "yield"
+                | "await"
+                | "else"
+                | "do"
+        );
+    }
+    false
+}
+
+fn scan_js_regex_literal(line: &str, start_slash: usize) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut j = start_slash + 1;
+    let mut in_class = false;
+    while j < len {
+        let b = bytes[j];
+        if b == b'\\' {
+            if j + 1 >= len {
+                return None;
+            }
+            j = advance_escaped_char(line, j);
+            continue;
+        }
+        if b == b'[' && !in_class {
+            in_class = true;
+            j += 1;
+            continue;
+        }
+        if b == b']' && in_class {
+            in_class = false;
+            j += 1;
+            continue;
+        }
+        if b == b'/' && !in_class {
+            j += 1;
+            while j < len && bytes[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            return Some(j);
+        }
+        j += 1;
+    }
+    None
 }
 
 fn lex_c_like_line(line: &str, allow_backtick: bool, state: &mut CLikeLexerState) -> Vec<Span> {
@@ -2455,10 +2581,36 @@ fn lex_c_like_line(line: &str, allow_backtick: bool, state: &mut CLikeLexerState
 
         if state.in_template_literal {
             let start = i;
+            let mut entered_expr = false;
             while i < len {
                 if bytes[i] == b'\\' {
-                    i = (i + 2).min(len);
+                    i = advance_escaped_char(line, i);
                     continue;
+                }
+                if i + 1 < len && bytes[i] == b'$' && bytes[i + 1] == b'{' {
+                    if i > start {
+                        spans.push(Span {
+                            start,
+                            end: i,
+                            is_string: true,
+                            is_comment: false,
+                            block_comment_id: None,
+                        });
+                    }
+                    // Emit `${` as code and enter expression lexing mode so code inside
+                    // `${...}` is NEVER misclassified as a template string literal.
+                    spans.push(Span {
+                        start: i,
+                        end: i + 2,
+                        is_string: false,
+                        is_comment: false,
+                        block_comment_id: None,
+                    });
+                    i += 2;
+                    state.in_template_literal = false;
+                    state.template_expr_braces.push(0);
+                    entered_expr = true;
+                    break;
                 }
                 if bytes[i] == b'`' {
                     i += 1;
@@ -2467,18 +2619,67 @@ fn lex_c_like_line(line: &str, allow_backtick: bool, state: &mut CLikeLexerState
                 }
                 i += 1;
             }
-            spans.push(Span {
-                start,
-                end: i,
-                is_string: true,
-                is_comment: false,
-                block_comment_id: None,
-            });
+            if !entered_expr && i > start {
+                spans.push(Span {
+                    start,
+                    end: i,
+                    is_string: true,
+                    is_comment: false,
+                    block_comment_id: None,
+                });
+            }
             continue;
         }
 
         let code_start = i;
         while i < len {
+            if allow_backtick && !state.template_expr_braces.is_empty() {
+                if bytes[i] == b'{' {
+                    if let Some(depth) = state.template_expr_braces.last_mut() {
+                        *depth += 1;
+                    }
+                    i += 1;
+                    if i == len && i > code_start {
+                        spans.push(Span {
+                            start: code_start,
+                            end: i,
+                            is_string: false,
+                            is_comment: false,
+                            block_comment_id: None,
+                        });
+                    }
+                    continue;
+                }
+                if bytes[i] == b'}' {
+                    let closing_expr = state.template_expr_braces.last().copied() == Some(0);
+                    if closing_expr {
+                        state.template_expr_braces.pop();
+                        i += 1;
+                        spans.push(Span {
+                            start: code_start,
+                            end: i,
+                            is_string: false,
+                            is_comment: false,
+                            block_comment_id: None,
+                        });
+                        state.in_template_literal = true;
+                        break;
+                    } else if let Some(depth) = state.template_expr_braces.last_mut() {
+                        *depth -= 1;
+                        i += 1;
+                        if i == len && i > code_start {
+                            spans.push(Span {
+                                start: code_start,
+                                end: i,
+                                is_string: false,
+                                is_comment: false,
+                                block_comment_id: None,
+                            });
+                        }
+                        continue;
+                    }
+                }
+            }
             if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
                 if i > code_start {
                     spans.push(Span {
@@ -2533,6 +2734,32 @@ fn lex_c_like_line(line: &str, allow_backtick: bool, state: &mut CLikeLexerState
                 });
                 break;
             }
+            if allow_backtick && bytes[i] == b'/' {
+                let prefix_code = &line[code_start..i];
+                let can_regex = if prefix_code.trim().is_empty() {
+                    spans
+                        .iter()
+                        .rev()
+                        .find(|sp| !sp.is_comment)
+                        .map(|sp| !sp.is_string && can_start_js_regex(&line[sp.start..sp.end]))
+                        .unwrap_or(true)
+                } else {
+                    can_start_js_regex(prefix_code)
+                };
+                if can_regex && let Some(regex_end) = scan_js_regex_literal(line, i) {
+                    i = regex_end;
+                    if i == len && i > code_start {
+                        spans.push(Span {
+                            start: code_start,
+                            end: i,
+                            is_string: false,
+                            is_comment: false,
+                            block_comment_id: None,
+                        });
+                    }
+                    continue;
+                }
+            }
             if bytes[i] == b'"' || bytes[i] == b'\'' {
                 if i > code_start {
                     spans.push(Span {
@@ -2548,7 +2775,7 @@ fn lex_c_like_line(line: &str, allow_backtick: bool, state: &mut CLikeLexerState
                 i += 1;
                 while i < len {
                     if bytes[i] == b'\\' {
-                        i = (i + 2).min(len);
+                        i = advance_escaped_char(line, i);
                         continue;
                     }
                     if bytes[i] == q {
@@ -2579,18 +2806,6 @@ fn lex_c_like_line(line: &str, allow_backtick: bool, state: &mut CLikeLexerState
                 let s_start = i;
                 i += 1;
                 state.in_template_literal = true;
-                while i < len {
-                    if bytes[i] == b'\\' {
-                        i = (i + 2).min(len);
-                        continue;
-                    }
-                    if bytes[i] == b'`' {
-                        i += 1;
-                        state.in_template_literal = false;
-                        break;
-                    }
-                    i += 1;
-                }
                 spans.push(Span {
                     start: s_start,
                     end: i,
@@ -2700,6 +2915,8 @@ struct ShellPs1LexerState {
     in_ps1_block_comment: bool,
     active_block_comment_id: Option<usize>,
     next_block_comment_id: usize,
+    /// Active PowerShell here-string quote delimiter (`Some(b'\'')` for `@'...'@`, `Some(b'"')` for `@"..."@`).
+    in_ps1_here_string: Option<u8>,
 }
 
 fn lex_shell_or_ps1_line(line: &str, is_ps1: bool, state: &mut ShellPs1LexerState) -> Vec<Span> {
@@ -2708,6 +2925,31 @@ fn lex_shell_or_ps1_line(line: &str, is_ps1: bool, state: &mut ShellPs1LexerStat
     let mut i = 0usize;
     let mut spans = Vec::new();
     let esc_byte = if is_ps1 { b'`' } else { b'\\' };
+
+    if let Some(here_q) = state.in_ps1_here_string {
+        if len >= 2 && bytes[0] == here_q && bytes[1] == b'@' {
+            spans.push(Span {
+                start: 0,
+                end: 2,
+                is_string: true,
+                is_comment: false,
+                block_comment_id: None,
+            });
+            state.in_ps1_here_string = None;
+            i = 2;
+        } else {
+            if len > 0 {
+                spans.push(Span {
+                    start: 0,
+                    end: len,
+                    is_string: true,
+                    is_comment: false,
+                    block_comment_id: None,
+                });
+            }
+            return spans;
+        }
+    }
 
     while i < len {
         if state.in_ps1_block_comment {
@@ -2734,6 +2976,19 @@ fn lex_shell_or_ps1_line(line: &str, is_ps1: bool, state: &mut ShellPs1LexerStat
 
         let code_start = i;
         while i < len {
+            if !is_ps1 && bytes[i] == b'\\' {
+                i = advance_escaped_char(line, i);
+                if i == len && i > code_start {
+                    spans.push(Span {
+                        start: code_start,
+                        end: i,
+                        is_string: false,
+                        is_comment: false,
+                        block_comment_id: None,
+                    });
+                }
+                continue;
+            }
             if is_ps1 && i + 1 < len && bytes[i] == b'<' && bytes[i + 1] == b'#' {
                 if i > code_start {
                     spans.push(Span {
@@ -2768,7 +3023,43 @@ fn lex_shell_or_ps1_line(line: &str, is_ps1: bool, state: &mut ShellPs1LexerStat
                 });
                 break;
             }
-            if bytes[i] == b'#' {
+            // PowerShell here-strings: `@'` or `@"` followed only by optional whitespace to EOL
+            if is_ps1
+                && i + 1 < len
+                && bytes[i] == b'@'
+                && (bytes[i + 1] == b'\'' || bytes[i + 1] == b'"')
+                && bytes[i + 2..]
+                    .iter()
+                    .all(|&b| matches!(b, b' ' | b'\t' | b'\r'))
+            {
+                if i > code_start {
+                    spans.push(Span {
+                        start: code_start,
+                        end: i,
+                        is_string: false,
+                        is_comment: false,
+                        block_comment_id: None,
+                    });
+                }
+                state.in_ps1_here_string = Some(bytes[i + 1]);
+                spans.push(Span {
+                    start: i,
+                    end: len,
+                    is_string: true,
+                    is_comment: false,
+                    block_comment_id: None,
+                });
+                i = len;
+                break;
+            }
+            // `#` starts a line comment ONLY at start of line or after whitespace/command separator `;|&()`
+            // so mid-word `#` (e.g. `x=${#no}; CredEnumerateW`) cannot mask trailing code as a comment.
+            let is_comment_hash = i == 0
+                || matches!(
+                    bytes[i - 1],
+                    b' ' | b'\t' | b'\r' | b'\n' | b';' | b'|' | b'&' | b'(' | b')'
+                );
+            if bytes[i] == b'#' && is_comment_hash {
                 if i > code_start {
                     spans.push(Span {
                         start: code_start,
@@ -2803,7 +3094,12 @@ fn lex_shell_or_ps1_line(line: &str, is_ps1: bool, state: &mut ShellPs1LexerStat
                 i += 1;
                 while i < len {
                     if q == b'"' && bytes[i] == esc_byte {
-                        i = (i + 2).min(len);
+                        i = advance_escaped_char(line, i);
+                        continue;
+                    }
+                    // PowerShell escapes literal quotes by doubling them: `''` inside `'...'` and `""` inside `"..."`
+                    if is_ps1 && bytes[i] == q && i + 1 < len && bytes[i + 1] == q {
+                        i += 2;
                         continue;
                     }
                     if bytes[i] == q {

@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 fn detect_workspace() -> TargetWorkspace {
     if let Ok(ws) = std::env::var("MOCK_GUAP_WORKSPACE") {
         match ws.as_str() {
+            "guap" => return TargetWorkspace::Guap,
+            "robocopy2rust" => return TargetWorkspace::Robocopy2Rust,
             "forensics2rust" => return TargetWorkspace::Forensics2Rust,
             "chrome2rust" => return TargetWorkspace::Chrome2Rust,
             "mail2rust" => return TargetWorkspace::Mail2Rust,
@@ -34,6 +36,8 @@ fn detect_workspace() -> TargetWorkspace {
         })
         .unwrap_or_default();
     match stem.as_str() {
+        "guap" => TargetWorkspace::Guap,
+        "robocopy2rust" => TargetWorkspace::Robocopy2Rust,
         "forensics2rust" => TargetWorkspace::Forensics2Rust,
         "chrome2rust" => TargetWorkspace::Chrome2Rust,
         "mail2rust" => TargetWorkspace::Mail2Rust,
@@ -86,6 +90,30 @@ fn legacy_tools_for(ws: TargetWorkspace) -> &'static [&'static str] {
 }
 
 fn print_help(ws: TargetWorkspace, args: &[String]) {
+    if ws == TargetWorkspace::Guap {
+        println!("guap mock flagship appliance CLI");
+        println!("Commands:");
+        println!("  status    Appliance status");
+        println!("  suites    List discovered suites");
+        println!("  tools     Browse catalog tools");
+        println!("  runbook   Run deterministic triage runbooks");
+        println!("  custody   Inspect or verify custody ledger");
+        println!("  bundle    Create or verify portable bundle");
+        println!("  job       Manage scheduled job profiles");
+        println!("  mcp       Start MCP JSON-RPC 2.0 server");
+        return;
+    }
+    if ws == TargetWorkspace::Robocopy2Rust {
+        println!("robocopy2rust mock suite CLI");
+        println!("Commands:");
+        println!("  presets   List built-in Robocopy presets");
+        println!("  build     Build validated Robocopy command");
+        println!("  parse     Parse Robocopy command or .rcj file");
+        println!("  decode    Decode Robocopy exit code");
+        println!("  env       Detect host environment");
+        println!("  mcp       Start MCP JSON-RPC 2.0 server");
+        return;
+    }
     let groups = ws_groups(ws);
     if args.iter().any(|a| a == "--help" || a == "-h") && args.len() == 1 {
         println!("{:?} mock suite CLI", ws);
@@ -221,6 +249,29 @@ fn build_mutating_schema(args_kind: MutatingArgsKind) -> Value {
 }
 
 fn build_mcp_tools_json(ws: TargetWorkspace) -> Vec<Value> {
+    if ws == TargetWorkspace::Guap {
+        return vec![
+            json!({"name":"guap_host_summary","description":"Host posture","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true,"destructiveHint":false}}),
+            json!({"name":"guap_find_tools","description":"Search tools","inputSchema":{"type":"object","properties":{"query":{"type":"string"}}},"annotations":{"readOnlyHint":true,"destructiveHint":false}}),
+            json!({"name":"guap_call_readonly","description":"Call read-only tool","inputSchema":{"type":"object","properties":{"tool":{"type":"string"}}},"annotations":{"readOnlyHint":true,"destructiveHint":false}}),
+            json!({"name":"guap_run_runbook","description":"Run runbook","inputSchema":{"type":"object","properties":{"runbook_id":{"type":"string"}}},"annotations":{"readOnlyHint":true,"destructiveHint":false}}),
+            json!({"name":"guap_stage_fix","description":"Stage fix","inputSchema":{"type":"object","properties":{"tool":{"type":"string"},"dry_run":{"type":"boolean"}}},"annotations":{"readOnlyHint":true,"destructiveHint":false}}),
+            json!({"name":"guap_manage_schedule","description":"Manage schedule","inputSchema":{"type":"object","properties":{"action":{"type":"string"}}},"annotations":{"readOnlyHint":true,"destructiveHint":false}}),
+        ];
+    }
+    if ws == TargetWorkspace::Robocopy2Rust {
+        return vec![
+            json!({"name":"robocopy2rust_environment","description":"Detect environment","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true,"destructiveHint":false}}),
+            json!({"name":"robocopy2rust_presets","description":"List presets","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true,"destructiveHint":false}}),
+            json!({"name":"robocopy2rust_build_command","description":"Build command","inputSchema":{"type":"object","properties":{"preset":{"type":"string"},"source":{"type":"string"},"destination":{"type":"string"},"dry_run":{"type":"boolean"}}},"annotations":{"readOnlyHint":true,"destructiveHint":false}}),
+            json!({"name":"robocopy2rust_parse_command","description":"Parse command or .rcj","inputSchema":{"type":"object","properties":{"command":{"type":"string"},"rcj_path":{"type":"string"}}},"annotations":{"readOnlyHint":true,"destructiveHint":false}}),
+            json!({"name":"robocopy2rust_decode_exit_code","description":"Decode exit code","inputSchema":{"type":"object","properties":{"code":{"type":"integer"}}},"annotations":{"readOnlyHint":true,"destructiveHint":false}}),
+            json!({"name":"robocopy2rust_profiles","description":"Manage saved profiles","inputSchema":{"type":"object","properties":{"action":{"type":"string"}}},"annotations":{"readOnlyHint":false,"destructiveHint":true}}),
+            json!({"name":"robocopy2rust_dry_run","description":"Dry run /L","inputSchema":{"type":"object","properties":{"source":{"type":"string"},"destination":{"type":"string"}}},"annotations":{"readOnlyHint":true,"destructiveHint":false}}),
+            json!({"name":"robocopy2rust_run","description":"Execute robocopy job","inputSchema":{"type":"object","properties":{"source":{"type":"string"},"destination":{"type":"string"}}},"annotations":{"readOnlyHint":false,"destructiveHint":true}}),
+            json!({"name":"robocopy2rust_report","description":"Write audit report","inputSchema":{"type":"object","properties":{"output":{"type":"string"}}},"annotations":{"readOnlyHint":false,"destructiveHint":false}}),
+        ];
+    }
     let mut tools = Vec::new();
     let mut seen = BTreeSet::new();
     for fg in ws_groups(ws) {
@@ -388,6 +439,172 @@ fn run_mcp_server(ws: TargetWorkspace, args: &[String]) {
                         "id": id,
                         "error": {"code": -32602, "message": "tool arguments must be a JSON object or null"}
                     })
+                } else if ws == TargetWorkspace::Guap {
+                    match tool_name {
+                        "guap_host_summary" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{"type":"text","text":"{\"hostname\":\"mock-host\",\"status\":\"ok\"}"}],
+                                "isError": false
+                            }
+                        }),
+                        "guap_find_tools" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{"type":"text","text":"{\"matches\":[{\"tool\":\"sys2rust/proc_list\"}]}"}],
+                                "isError": false
+                            }
+                        }),
+                        "guap_call_readonly" => {
+                            let target =
+                                arguments.get("tool").and_then(Value::as_str).unwrap_or("");
+                            if target.contains("service_set_start_mode")
+                                || target.contains("delete")
+                            {
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "error": {"code": -32003, "message": "SAFETY REFUSAL: mutating tool blocked under ReadOnlyOnly policy"}
+                                })
+                            } else {
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {"content":[{"type":"text","text":"{\"ok\":true}"}],"isError":false}
+                                })
+                            }
+                        }
+                        "guap_run_runbook" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {"content":[{"type":"text","text":"{\"findings\":[]}"}],"isError":false}
+                        }),
+                        "guap_stage_fix" => {
+                            let is_dry = arguments
+                                .get("dry_run")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let body = if is_dry {
+                                json!({"staged": false, "dry_run": true})
+                            } else {
+                                json!({"staged": true, "card_id": "mock-card-1"})
+                            };
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {"content":[{"type":"text","text":body.to_string()}],"isError":false}
+                            })
+                        }
+                        "guap_manage_schedule" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {"content":[{"type":"text","text":"{\"profiles\":[]}"}],"isError":false}
+                        }),
+                        _ => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": {"code": -32601, "message": format!("unknown tool '{tool_name}'")}
+                        }),
+                    }
+                } else if ws == TargetWorkspace::Robocopy2Rust {
+                    let is_mut = matches!(tool_name, "robocopy2rust_run" | "robocopy2rust_report")
+                        || (tool_name == "robocopy2rust_profiles"
+                            && matches!(
+                                arguments.get("action").and_then(Value::as_str),
+                                Some("save" | "delete")
+                            ));
+                    if is_mut && read_only && mode != "allow_mutating_readonly" {
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": {
+                                "code": -32003,
+                                "message": format!("SAFETY REFUSAL: tool '{tool_name}' is mutating and blocked under ReadOnlyOnly policy")
+                            }
+                        })
+                    } else {
+                        match tool_name {
+                            "robocopy2rust_environment" => json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {"content":[{"type":"text","text":"{\"os\":\"linux\",\"robocopy_available\":false}"}],"isError":false}
+                            }),
+                            "robocopy2rust_presets" => json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {"content":[{"type":"text","text":"[{\"id\":\"exact-mirror\"}]"}],"isError":false}
+                            }),
+                            "robocopy2rust_build_command" => {
+                                let src = arguments
+                                    .get("source")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("C:\\Src");
+                                let dst = arguments
+                                    .get("destination")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("D:\\Dst");
+                                let dry = arguments
+                                    .get("dry_run")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false);
+                                let cmd = if dry {
+                                    format!("robocopy \"{src}\" \"{dst}\" /MIR /L")
+                                } else {
+                                    format!("robocopy \"{src}\" \"{dst}\" /MIR")
+                                };
+                                let payload = json!({
+                                    "command_line": cmd,
+                                    "destructive": true,
+                                    "findings": []
+                                });
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {"content":[{"type":"text","text":payload.to_string()}],"isError":false}
+                                })
+                            }
+                            "robocopy2rust_parse_command" => {
+                                if let Some(rcj) = arguments.get("rcj_path").and_then(Value::as_str)
+                                    && !Path::new(rcj).is_file()
+                                {
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {"content":[{"type":"text","text":format!("Failed reading .rcj '{rcj}': not found")}],"isError":true}
+                                    })
+                                } else {
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {"content":[{"type":"text","text":"{\"command_line\":\"robocopy\",\"findings\":[]}"}],"isError":false}
+                                    })
+                                }
+                            }
+                            "robocopy2rust_decode_exit_code" => {
+                                let code =
+                                    arguments.get("code").and_then(Value::as_i64).unwrap_or(0);
+                                let payload =
+                                    json!({"code": code, "success": code < 8, "severity": "ok"});
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {"content":[{"type":"text","text":payload.to_string()}],"isError":false}
+                                })
+                            }
+                            "robocopy2rust_profiles" | "robocopy2rust_dry_run" => json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {"content":[{"type":"text","text":"{\"ok\":true}"}],"isError":false}
+                            }),
+                            _ => json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": {"code": -32601, "message": format!("unknown tool '{tool_name}'")}
+                            }),
+                        }
+                    }
                 } else {
                     let is_mutating_spec = groups
                         .iter()
@@ -616,8 +833,14 @@ fn main() {
         std::process::exit(1);
     }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    if args.len() >= 2 && args[0] == "--log-level" {
-        args.drain(0..2);
+    while !args.is_empty() {
+        if matches!(args[0].as_str(), "--log-level" | "--state-dir") && args.len() >= 2 {
+            args.drain(0..2);
+        } else if args[0] == "--offline" && args.len() >= 2 {
+            args.remove(0);
+        } else {
+            break;
+        }
     }
 
     if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
@@ -645,6 +868,110 @@ fn main() {
         }
         run_mcp_server(ws, mcp_tail);
         return;
+    }
+
+    if ws == TargetWorkspace::Guap {
+        match args[0].as_str() {
+            "status" => {
+                println!("{}", json!({"appliance": "guap", "suites": []}));
+                return;
+            }
+            "suites" => {
+                println!("suite,status,notes");
+                for idx in 1..=10 {
+                    println!("suite_{idx},ready,\"'=safe_cell_{idx}\"");
+                }
+                return;
+            }
+            "runbook" => {
+                if args.get(1).map(String::as_str) == Some("list") {
+                    println!(
+                        "{}",
+                        json!([{"id":"health_and_security_posture","title":"Health & Security Posture"}])
+                    );
+                } else {
+                    let rb_id = args.get(2).map(String::as_str).unwrap_or("unknown");
+                    println!("{}", json!({"runbook_id": rb_id, "findings": []}));
+                }
+                return;
+            }
+            "custody" => {
+                println!("{}", json!({"verified": true, "entries": 0}));
+                return;
+            }
+            "bundle" => {
+                if args.get(1).map(String::as_str) == Some("create") {
+                    let out_dir = args
+                        .windows(2)
+                        .find(|w| w[0] == "--out")
+                        .map(|w| PathBuf::from(&w[1]))
+                        .unwrap_or_else(|| PathBuf::from("."));
+                    std::fs::create_dir_all(&out_dir).unwrap();
+                    let sample = out_dir.join("guap-bundle-info.txt");
+                    let body = b"guap portable mock artifact\n";
+                    std::fs::write(&sample, body).unwrap();
+                    let s256 = sha256_hex(body);
+                    let s512 = sha512_hex(body);
+                    let manifest = json!({
+                        "generated_at": "2026-11-28T00:00:00Z",
+                        "tool_id": "guap-portable",
+                        "tool_version": "0.1.0",
+                        "artifact_count": 1,
+                        "total_bytes": body.len() as u64,
+                        "merkle_root_sha256": compute_merkle_root_sha256(std::slice::from_ref(&s256)),
+                        "merkle_root_sha512": compute_merkle_root_sha512(std::slice::from_ref(&s512)),
+                        "leaves": [{
+                            "index": 0,
+                            "path": "guap-bundle-info.txt",
+                            "size_bytes": body.len() as u64,
+                            "sha256": s256,
+                            "sha512": s512
+                        }]
+                    });
+                    std::fs::write(
+                        out_dir.join("portable-manifest.custody.json"),
+                        serde_json::to_vec_pretty(&manifest).unwrap(),
+                    )
+                    .unwrap();
+                    println!("{}", json!({"created": true}));
+                    return;
+                }
+                if args.get(1).map(String::as_str) == Some("verify") {
+                    let dir = args
+                        .windows(2)
+                        .find(|w| w[0] == "--dir")
+                        .map(|w| PathBuf::from(&w[1]))
+                        .unwrap_or_else(|| PathBuf::from("."));
+                    let mf = dir.join("portable-manifest.custody.json");
+                    if !mf.is_file() {
+                        eprintln!("portable bundle manifest not found: {}", mf.display());
+                        std::process::exit(1);
+                    }
+                    println!("{}", json!({"verified": true}));
+                    return;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if ws == TargetWorkspace::Robocopy2Rust {
+        match args[0].as_str() {
+            "presets" => {
+                println!("{}", json!([{"id":"exact-mirror","name":"Exact Mirror"}]));
+                return;
+            }
+            "decode" => {
+                let code: i32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+                println!("{}", json!({"code": code, "success": code < 8}));
+                return;
+            }
+            "env" => {
+                println!("{}", json!({"os": "linux", "robocopy_available": false}));
+                return;
+            }
+            _ => {}
+        }
     }
 
     if ws == TargetWorkspace::Chrome2Rust

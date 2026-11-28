@@ -84,19 +84,9 @@ impl TargetWorkspace {
         ]
     }
 
-    /// The 9 core Cargo workspaces covered by the 360-check Tier 1–4 catalog.
+    /// All 12 concrete public GUAP workspaces covered by the Tier 1–4 catalog.
     pub fn concrete_workspaces() -> &'static [TargetWorkspace] {
-        &[
-            TargetWorkspace::GuapKit,
-            TargetWorkspace::Forensics2Rust,
-            TargetWorkspace::Chrome2Rust,
-            TargetWorkspace::Mail2Rust,
-            TargetWorkspace::Android2Rust,
-            TargetWorkspace::Winctl2Rust,
-            TargetWorkspace::Net2Rust,
-            TargetWorkspace::Sys2Rust,
-            TargetWorkspace::Fs2Rust,
-        ]
+        Self::ecosystem_workspaces()
     }
 
     /// All 12 concrete public GUAP ecosystem repositories (flagship appliance,
@@ -421,9 +411,17 @@ pub enum CheckKind {
     DomainMalformedMcpJsonRpc,
     // Tier 2 - E2E self-checks (FG-31)
     E2eNegativeSelfCheck(&'static str),
-    // Tier 3 - Pairwise integrations (T3-01..T3-34)
+    // Tier 1 - Ecosystem suites (Guap, Robocopy2Rust, Mail2Mail)
+    EcosystemManifestCheck,
+    EcosystemHelpCheck,
+    EcosystemMcpToolsCheck,
+    EcosystemMcpReadOnlyCheck,
+    EcosystemOfflineFunctionalCheck,
+    // Tier 2 - Ecosystem suites boundary & negative checks
+    EcosystemBoundary(&'static str),
+    // Tier 3 - Pairwise integrations (T3-01..T3-37)
     Tier3Pairwise(&'static str),
-    // Tier 4 - Scenarios (S1..S16)
+    // Tier 4 - Scenarios (S1..S19)
     Tier4Scenario(&'static str),
 }
 

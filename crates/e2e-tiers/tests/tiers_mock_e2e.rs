@@ -189,6 +189,142 @@ fn setup_mock_guap_root(place_binaries: bool) -> TempDir {
             std::fs::copy(&mock_bin, &dst).unwrap();
         }
     }
+
+    // Ecosystem Rust workspaces: guap & robocopy2rust
+    for (ws, domain_crate) in [
+        ("guap", "guap-router"),
+        ("robocopy2rust", "robocopy2rust-core"),
+    ] {
+        let ws_dir = root.path().join(ws);
+        write_file(
+            &ws_dir.join("Cargo.toml"),
+            &format!(
+                "[workspace]\nresolver = \"2\"\nmembers = [\"crates/{domain_crate}\", \"crates/{ws}-win32\"]\n"
+            ),
+        );
+        write_file(&ws_dir.join("metadata.json"), "{\"name\":\"mock\"}\n");
+        write_file(&ws_dir.join("mcp.json"), "{\"mcpServers\":{}}\n");
+        write_file(&ws_dir.join("LICENSE"), "Apache-2.0\n");
+        write_file(&ws_dir.join("SECURITY.md"), "# Security\n");
+
+        let core_dir = ws_dir.join("crates").join(domain_crate);
+        write_file(
+            &core_dir.join("Cargo.toml"),
+            &format!(
+                "[package]\nname = \"{domain_crate}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+            ),
+        );
+        write_file(
+            &core_dir.join("src/lib.rs"),
+            "#[cfg(test)]\nmod tests { #[test] fn mock_smoke() {} }\n",
+        );
+
+        let win32 = ws_dir.join("crates").join(format!("{ws}-win32"));
+        write_file(
+            &win32.join("Cargo.toml"),
+            &format!("[package]\nname = \"{ws}-win32\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        );
+        write_file(
+            &win32.join("app.manifest"),
+            "<assembly><dependency><dependentAssembly><assemblyIdentity name=\"Microsoft.Windows.Common-Controls\" version=\"6.0.0.0\" /></dependentAssembly></dependency></assembly>",
+        );
+        write_file(
+            &win32.join("build.rs"),
+            "fn main() { println!(\"cargo:rerun-if-changed=app.manifest\"); }",
+        );
+        write_file(&win32.join("src/lib.rs"), "pub fn init() {}\n");
+
+        if place_binaries {
+            let dst = ws_dir
+                .join("target/debug")
+                .join(format!("{ws}{exe_suffix}"));
+            std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+            std::fs::copy(&mock_bin, &dst).unwrap();
+        }
+    }
+
+    // Python workspace: mail2mail
+    let m2m_dir = root.path().join("mail2mail");
+    write_file(
+        &m2m_dir.join("pyproject.toml"),
+        "[project]\nname = \"mail2mail\"\nversion = \"0.1.0\"\n",
+    );
+    write_file(&m2m_dir.join("metadata.json"), "{\"name\":\"mail2mail\"}\n");
+    write_file(&m2m_dir.join("mcp.json"), "{\"mcpServers\":{}}\n");
+    write_file(&m2m_dir.join("LICENSE"), "Apache-2.0\n");
+    write_file(&m2m_dir.join("SECURITY.md"), "# Security\n");
+    write_file(
+        &m2m_dir.join("mail2mcp.py"),
+        r#"import hashlib, json, os, sys
+
+TOOLS = [
+    {"name":"mail2mail_info","description":"info","annotations":{"readOnlyHint":True,"destructiveHint":False},"inputSchema":{"type":"object","properties":{}}},
+    {"name":"mail2mail_sniff","description":"sniff","annotations":{"readOnlyHint":True,"destructiveHint":False},"inputSchema":{"type":"object","properties":{"path":{"type":"string"}}}},
+    {"name":"mail2mail_convert","description":"convert","annotations":{"readOnlyHint":False,"destructiveHint":False},"inputSchema":{"type":"object","properties":{"source":{"type":"string"},"destination":{"type":"string"}}}},
+    {"name":"mail2mail_audit","description":"audit","annotations":{"readOnlyHint":True,"destructiveHint":False},"inputSchema":{"type":"object","properties":{"path":{"type":"string"},"output_csv":{"type":"string"}}}},
+    {"name":"mail2mail_split","description":"split","annotations":{"readOnlyHint":False,"destructiveHint":False},"inputSchema":{"type":"object","properties":{"source":{"type":"string"},"destination_dir":{"type":"string"}}}},
+]
+
+if "--help" in sys.argv or "-h" in sys.argv:
+    print("mail2mail MCP Server\n  --tools\n  --allow-mutating")
+    sys.exit(0)
+if "--tools" in sys.argv:
+    print(json.dumps(TOOLS))
+    sys.exit(0)
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    try:
+        req = json.loads(line)
+    except Exception:
+        print(json.dumps({"jsonrpc":"2.0","id":None,"error":{"code":-32700,"message":"Parse error"}}), flush=True)
+        continue
+    method = req.get("method", "")
+    rid = req.get("id")
+    if method.startswith("notifications/") or rid is None:
+        continue
+    if method == "initialize":
+        resp = {"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"mail2mail-mcp","version":"0.1.0"}}}
+    elif method == "ping":
+        resp = {"jsonrpc":"2.0","id":rid,"result":{}}
+    elif method == "tools/list":
+        resp = {"jsonrpc":"2.0","id":rid,"result":{"tools":TOOLS}}
+    elif method == "tools/call":
+        params = req.get("params") or {}
+        name = params.get("name", "")
+        args = params.get("arguments")
+        if args is not None and not isinstance(args, dict):
+            resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32602,"message":"Invalid params"}}
+        else:
+            args = args or {}
+            is_mut = name in ("mail2mail_convert", "mail2mail_split") or (name == "mail2mail_audit" and bool(str(args.get("output_csv") or "").strip()))
+            if is_mut:
+                resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32003,"message":"SAFETY REFUSAL: blocked under ReadOnlyOnly policy"}}
+            elif name == "mail2mail_info":
+                resp = {"jsonrpc":"2.0","id":rid,"result":{"content":[{"type":"text","text":json.dumps({"server":"mail2mail-mcp"})}],"isError":False}}
+            elif name == "mail2mail_sniff":
+                p = args.get("path", "")
+                if not os.path.exists(p):
+                    resp = {"jsonrpc":"2.0","id":rid,"result":{"content":[{"type":"text","text":"Error: missing"}],"isError":True}}
+                else:
+                    resp = {"jsonrpc":"2.0","id":rid,"result":{"content":[{"type":"text","text":json.dumps({"format":"EML","path":p})}],"isError":False}}
+            elif name == "mail2mail_audit":
+                p = args.get("path", "")
+                if not os.path.exists(p):
+                    resp = {"jsonrpc":"2.0","id":rid,"result":{"content":[{"type":"text","text":"Error: missing"}],"isError":True}}
+                else:
+                    with open(p, "rb") as f:
+                        digest = hashlib.sha256(f.read()).hexdigest()
+                    resp = {"jsonrpc":"2.0","id":rid,"result":{"content":[{"type":"text","text":json.dumps({"status":"success","total_items":1,"root_sha256":digest})}],"isError":False}}
+            else:
+                resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32601,"message":"Method not found"}}
+    else:
+        resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32601,"message":"Method not found"}}
+    print(json.dumps(resp), flush=True)
+"#,
+    );
     root
 }
 struct ModeGuard;
@@ -244,10 +380,50 @@ fn test_positive_full_4tier_run_against_mock_workspaces() {
         .map(|r| format!("{}: {}", r.id, r.message))
         .collect();
     assert!(skips.is_empty(), "Unexpected skips:\n{}", skips.join("\n"));
-    assert_eq!(report.total, 360);
-    assert_eq!(report.passed, 360);
+    assert_eq!(report.total, 396);
+    assert_eq!(report.passed, 396);
     assert_eq!(report.failed, 0);
     assert_eq!(report.skipped, 0);
+}
+
+#[test]
+fn test_targeted_guap_robocopy_and_mail2mail_runs_execute_nonzero_checks() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _m = ModeGuard::set("ok");
+
+    let guap_root = setup_mock_guap_root(true);
+    let fix_tmp = TempDir::new().unwrap();
+    let fixtures = materialize_all(fix_tmp.path()).unwrap();
+
+    for ws in [
+        TargetWorkspace::Guap,
+        TargetWorkspace::Robocopy2Rust,
+        TargetWorkspace::Mail2Mail,
+    ] {
+        let report = run_tiers(&TierRunConfig {
+            guap_root: guap_root.path().to_path_buf(),
+            fixtures: fixtures.clone(),
+            tiers: Tier::all(),
+            target: ws,
+            skip_cargo_build: true,
+        })
+        .unwrap();
+        let fails: Vec<_> = report
+            .results
+            .iter()
+            .filter(|r| !r.passed && !r.skipped)
+            .map(|r| format!("{}: {}", r.id, r.message))
+            .collect();
+        assert!(fails.is_empty(), "{ws:?} failures:\n{}", fails.join("\n"));
+        assert_eq!(
+            report.total, 12,
+            "{ws:?} should execute 12 deterministic Tier 1-4 checks"
+        );
+        assert_eq!(
+            report.passed, 12,
+            "{ws:?} should pass all 12 checks, got {report:?}"
+        );
+    }
 }
 
 #[test]

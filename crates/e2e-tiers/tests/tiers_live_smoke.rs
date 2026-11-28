@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::SystemTime;
 
 use e2e_fixtures::materialize_all;
 use e2e_tiers::export_verify::{
@@ -9,6 +10,47 @@ use e2e_tiers::mcp_client::McpSession;
 use e2e_tiers::{TargetWorkspace, Tier, TierRunConfig, run_tiers};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+fn newest_source_mtime(dir: &Path) -> Option<SystemTime> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let mut newest: Option<SystemTime> = None;
+    for entry in walkdir::WalkDir::new(dir).into_iter().flatten() {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy();
+        if !(name.ends_with(".rs") || name == "Cargo.toml") {
+            continue;
+        }
+        if let Some(mtime) = entry.metadata().ok().and_then(|m| m.modified().ok())
+            && newest.is_none_or(|prev| mtime > prev)
+        {
+            newest = Some(mtime);
+        }
+    }
+    newest
+}
+
+fn is_binary_fresh_for_workspace(root: &Path, ws: TargetWorkspace, bin: &Path) -> bool {
+    let Ok(bin_mtime) = std::fs::metadata(bin).and_then(|m| m.modified()) else {
+        return false;
+    };
+    let ws_crates = root.join(ws.dir_name()).join("crates");
+    if let Some(src_mtime) = newest_source_mtime(&ws_crates)
+        && src_mtime > bin_mtime
+    {
+        return false;
+    }
+    let kit_crates = root.join("guap-kit").join("crates");
+    if let Some(kit_mtime) = newest_source_mtime(&kit_crates)
+        && kit_mtime > bin_mtime
+    {
+        return false;
+    }
+    true
+}
 
 fn guap_root() -> PathBuf {
     if let Some(env_root) = std::env::var_os("GUAP_ROOT") {
@@ -104,6 +146,9 @@ fn test_live_smoke_guap_kit_unbuilt_and_built_suites_via_run_tiers() {
     // 2) Built suites executed strictly end-to-end through run_tiers(Tier::all())
     let probe_session = e2e_tiers::workspace::WorkspaceSession::new(root.clone(), true);
     for ws in [
+        TargetWorkspace::Guap,
+        TargetWorkspace::Robocopy2Rust,
+        TargetWorkspace::Mail2Mail,
         TargetWorkspace::Forensics2Rust,
         TargetWorkspace::Chrome2Rust,
         TargetWorkspace::Mail2Rust,
@@ -113,12 +158,26 @@ fn test_live_smoke_guap_kit_unbuilt_and_built_suites_via_run_tiers() {
         TargetWorkspace::Sys2Rust,
         TargetWorkspace::Fs2Rust,
     ] {
-        if probe_session.find_existing_binary(ws).is_none() {
-            eprintln!(
-                "Skipping unbuilt suite {:?} live smoke (no target/debug or target/release binary)",
-                ws
-            );
-            continue;
+        if ws.is_python_workspace() {
+            if !probe_session.is_workspace_present(ws) {
+                continue;
+            }
+        } else {
+            let Some(bin) = probe_session.find_existing_binary(ws) else {
+                eprintln!(
+                    "Skipping unbuilt suite {:?} live smoke (no target/debug or target/release binary)",
+                    ws
+                );
+                continue;
+            };
+            if !is_binary_fresh_for_workspace(&root, ws, &bin) {
+                eprintln!(
+                    "Skipping stale pre-built binary for {:?} ({}) older than workspace/guap-kit sources",
+                    ws,
+                    bin.display()
+                );
+                continue;
+            }
         }
         let report = run_tiers(&TierRunConfig {
             guap_root: root.clone(),
@@ -420,7 +479,7 @@ fn all_suites_mcp_annotations_and_jsonrpc_contract() {
             dir_name: "mail2rust",
             bin_name: "mail2rust-mcp",
             pkg_name: "mail2rust-mcp",
-            extra_args: &["--allow-mutating"],
+            extra_args: &[],
             expected_total: 15,
             expected_ro: 8,
             expected_mut: 7,

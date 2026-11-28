@@ -1,16 +1,20 @@
 use anyhow::Result;
 use regex::Regex;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use walkdir::WalkDir;
 
 use crate::R4Violation;
 use crate::rules::{RuleKind, RuleRegistry};
-use crate::surface_bin::{discover_binaries, has_elf_or_macho_magic, is_shared_library_path};
+use crate::surface_bin::{
+    discover_binaries_with_excludes, has_elf_or_macho_magic, is_shared_library_path,
+};
+use crate::surface_fs::is_excluded_dir;
 
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -103,8 +107,59 @@ fn combine_stdout_stderr(out: &RunOutput) -> String {
     }
 }
 
-pub(crate) fn select_cli_mcp_executables(guap_root: &Path) -> Result<Vec<PathBuf>> {
-    let all_bins = discover_binaries(guap_root)?;
+fn find_python_executable() -> Option<PathBuf> {
+    let path_os = std::env::var_os("PATH")?;
+    let candidates: &[&str] = if cfg!(windows) {
+        &["python.exe", "python3.exe"]
+    } else {
+        &["python3", "python"]
+    };
+    for bin in candidates {
+        for dir in std::env::split_paths(&path_os) {
+            let candidate = dir.join(bin);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn select_python_mcp_scripts(
+    guap_root: &Path,
+    extra_excludes: &HashSet<String>,
+) -> Result<Vec<PathBuf>> {
+    let mut scripts: BTreeSet<PathBuf> = BTreeSet::new();
+    for entry in WalkDir::new(guap_root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 || !e.file_type().is_dir() {
+                return true;
+            }
+            let name = e.file_name().to_string_lossy();
+            !is_excluded_dir(guap_root, e.path(), &name, extra_excludes)
+        })
+    {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let fname_lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if fname_lower == "mail2mcp.py" || fname_lower.ends_with("-mcp.py") {
+            scripts.insert(entry.into_path());
+        }
+    }
+    Ok(scripts.into_iter().collect())
+}
+
+pub(crate) fn select_cli_mcp_executables_with_excludes(
+    guap_root: &Path,
+    extra_excludes: &HashSet<String>,
+) -> Result<Vec<PathBuf>> {
+    let all_bins = discover_binaries_with_excludes(guap_root, extra_excludes)?;
     let mut selected: BTreeSet<PathBuf> = BTreeSet::new();
 
     for path in all_bins {
@@ -134,12 +189,26 @@ pub(crate) fn select_cli_mcp_executables(guap_root: &Path) -> Result<Vec<PathBuf
     Ok(selected.into_iter().collect())
 }
 
+#[allow(dead_code)]
+pub(crate) fn select_cli_mcp_executables(guap_root: &Path) -> Result<Vec<PathBuf>> {
+    select_cli_mcp_executables_with_excludes(guap_root, &HashSet::new())
+}
+
 pub fn scan_cli_and_mcp(
     guap_root: &Path,
     registry: &RuleRegistry,
     violations: &mut Vec<R4Violation>,
 ) -> Result<()> {
-    let exes = select_cli_mcp_executables(guap_root)?;
+    scan_cli_and_mcp_with_excludes(guap_root, registry, &HashSet::new(), violations)
+}
+
+pub fn scan_cli_and_mcp_with_excludes(
+    guap_root: &Path,
+    registry: &RuleRegistry,
+    extra_excludes: &HashSet<String>,
+    violations: &mut Vec<R4Violation>,
+) -> Result<()> {
+    let exes = select_cli_mcp_executables_with_excludes(guap_root, extra_excludes)?;
     let chrome_new_cred_id_re = Regex::new(
         r"(?i)(?:login|password|passwd|creds?|credential|auth|secret|token|vault|dpapi|key4|key3|keychain|keyring|nss|pk11sdr|decrypt|unprotect|pass|(?:^|[_-])key(?:s|[_-]|$))",
     )?;
@@ -254,6 +323,67 @@ pub fn scan_cli_and_mcp(
                     &exe,
                     &rpc_out.stderr,
                     is_chrome_bin,
+                    &chrome_new_cred_id_re,
+                    &chrome_new_cred_desc_re,
+                    registry,
+                    violations,
+                );
+            }
+        }
+    }
+
+    // Also scan Python MCP servers such as `mail2mcp.py` when a Python interpreter is available.
+    let py_scripts = select_python_mcp_scripts(guap_root, extra_excludes)?;
+    if !py_scripts.is_empty()
+        && let Some(py_exe) = find_python_executable()
+    {
+        for script in py_scripts {
+            let script_str = script.to_string_lossy().into_owned();
+            let help_out = run_with_timeout(&py_exe, &[&script_str, "--help"], None);
+            let combined_help = combine_stdout_stderr(&help_out);
+            if !combined_help.is_empty() {
+                scan_help_text(
+                    &script,
+                    &combined_help,
+                    false,
+                    &chrome_new_cred_id_re,
+                    &chrome_new_cred_desc_re,
+                    registry,
+                    violations,
+                );
+            }
+
+            let tools_out = run_with_timeout(&py_exe, &[&script_str, "--tools"], None);
+            let combined_tools = combine_stdout_stderr(&tools_out);
+            if !combined_tools.is_empty() {
+                scan_mcp_payload(
+                    &script,
+                    &combined_tools,
+                    false,
+                    &chrome_new_cred_id_re,
+                    &chrome_new_cred_desc_re,
+                    registry,
+                    violations,
+                );
+            }
+
+            let rpc_out = run_with_timeout(&py_exe, &[&script_str], Some(jsonrpc_req.as_bytes()));
+            if !rpc_out.stdout.trim().is_empty() {
+                scan_mcp_jsonrpc_stream(
+                    &script,
+                    &rpc_out.stdout,
+                    false,
+                    &chrome_new_cred_id_re,
+                    &chrome_new_cred_desc_re,
+                    registry,
+                    violations,
+                );
+            }
+            if !rpc_out.stderr.trim().is_empty() {
+                scan_mcp_jsonrpc_stream(
+                    &script,
+                    &rpc_out.stderr,
+                    false,
                     &chrome_new_cred_id_re,
                     &chrome_new_cred_desc_re,
                     registry,

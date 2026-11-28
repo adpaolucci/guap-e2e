@@ -4,11 +4,12 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+publish = false
 
 [dependencies]
 anyhow.workspace = true
-byteorder.workspace = true
-chrono.workspace = true
 crc32fast.workspace = true
 hex.workspace = true
 rusqlite.workspace = true

@@ -9,7 +9,7 @@ use clap::Parser;
 use e2e_fixtures::{
     FixtureVerificationReport, MaterializedFixtures, materialize_all, verify_fixture_integrity,
 };
-use e2e_r4::{R4Report, R4ScanConfig, run_r4_scan};
+use e2e_r4::{R4Report, R4ScanConfig, run_r4_scan_with_excludes};
 use e2e_tiers::{TargetWorkspace, Tier, TierReport, TierRunConfig, catalog, run_tiers};
 use serde::Serialize;
 use tempfile::TempDir;
@@ -76,6 +76,10 @@ struct CliArgs {
     #[arg(long = "json")]
     json: bool,
 
+    /// Additional directory name(s) to exclude during R4 scanning (may be repeated; also honors R4_EXCLUDE_DIRS and .r4ignore).
+    #[arg(long = "exclude-dir", value_name = "NAME")]
+    exclude_dirs: Vec<String>,
+
     /// Optional path to write a formatted TEST_READY.md report.
     #[arg(long = "write-test-ready")]
     write_test_ready: Option<PathBuf>,
@@ -91,6 +95,7 @@ struct ResolvedPlan {
     fixtures_dir: Option<PathBuf>,
     skip_cargo_build: bool,
     json: bool,
+    exclude_dirs: Vec<String>,
     write_test_ready: Option<PathBuf>,
 }
 
@@ -139,6 +144,7 @@ fn resolve_plan(args: CliArgs) -> Result<ResolvedPlan> {
         fixtures_dir: args.fixtures_dir,
         skip_cargo_build: args.skip_cargo_build,
         json: args.json,
+        exclude_dirs: args.exclude_dirs,
         write_test_ready: args.write_test_ready,
     })
 }
@@ -184,8 +190,11 @@ fn is_overall_passed(
     r4_report: Option<&R4Report>,
 ) -> bool {
     let fixtures_ok = fixture_verif.is_none_or(FixtureVerificationReport::all_verified);
-    let tiers_ok = tier_report
-        .is_none_or(|tr| tr.all_passed() && (target != TargetWorkspace::All || tr.skipped == 0));
+    // Fail closed if tier execution ran 0 checks (`tr.total == 0`) so uncovered targets
+    // can never vacuously pass.
+    let tiers_ok = tier_report.is_none_or(|tr| {
+        tr.total > 0 && tr.all_passed() && (target != TargetWorkspace::All || tr.skipped == 0)
+    });
     let r4_ok = r4_report.is_none_or(|r4| r4.passed);
     fixtures_ok && tiers_ok && r4_ok
 }
@@ -381,11 +390,14 @@ fn execute_plan(plan: &ResolvedPlan) -> Result<UnifiedE2eReport> {
     };
 
     let r4_report = if plan.run_r4 {
-        Some(run_r4_scan(&R4ScanConfig {
-            guap_root: plan.guap_root.clone(),
-            scan_binaries: true,
-            scan_cli_mcp: true,
-        })?)
+        Some(run_r4_scan_with_excludes(
+            &R4ScanConfig {
+                guap_root: plan.guap_root.clone(),
+                scan_binaries: true,
+                scan_cli_mcp: true,
+            },
+            &plan.exclude_dirs,
+        )?)
     } else {
         None
     };
@@ -584,5 +596,30 @@ mod tests {
         let md = format_test_ready_markdown(&report);
         assert!(md.contains("PASS (M6 GATE GREEN)"));
         assert!(md.contains("`net2rust`"));
+    }
+
+    #[test]
+    fn report_gate_fails_closed_on_zero_tier_checks_and_parses_exclude_dir() {
+        let empty = TierReport::from_results(vec![]);
+        assert!(
+            !is_overall_passed(TargetWorkspace::Guap, None, Some(&empty), None),
+            "0 executed checks must fail closed"
+        );
+        assert!(
+            !is_overall_passed(TargetWorkspace::All, None, Some(&empty), None),
+            "0 executed checks for All target must fail closed"
+        );
+
+        let args = CliArgs::try_parse_from([
+            "guap-e2e",
+            "--r4-check",
+            "--exclude-dir",
+            "local-scratch",
+            "--exclude-dir",
+            "vendor-tmp",
+        ])
+        .unwrap();
+        let plan = resolve_plan(args).unwrap();
+        assert_eq!(plan.exclude_dirs, vec!["local-scratch", "vendor-tmp"]);
     }
 }

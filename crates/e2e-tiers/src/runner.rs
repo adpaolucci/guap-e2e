@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::process::Command;
 use std::time::Instant;
 
 use anyhow::{Context, bail, ensure};
@@ -22,7 +23,7 @@ use crate::model::{
     FeatureGroupDef, ItemSpec, McpArgsKind, MutatingActionSpec, MutatingArgsKind, TargetWorkspace,
     Tier, TierReport, TierRunConfig,
 };
-use crate::workspace::{WorkspaceSession, truncate_preview};
+use crate::workspace::{CLI_TIMEOUT, WorkspaceSession, run_command_with_timeout, truncate_preview};
 
 pub fn run_tiers(cfg: &TierRunConfig) -> anyhow::Result<TierReport> {
     let active_tiers: BTreeSet<Tier> = if cfg.tiers.is_empty() {
@@ -159,13 +160,22 @@ fn execute_check(
         CheckKind::E2eCatalogCompleteness => {
             validate_catalog_invariants()?;
             Ok(CheckOutcome::Pass(
-                "360 checks, 31 feature groups, 227/227 unique items verified".to_string(),
+                "396 checks, 34 feature groups, 236/236 unique items verified".to_string(),
             ))
         }
         CheckKind::E2eExportVerifierSelfCheck => run_e2e_export_verifier_self_check(cfg),
         CheckKind::E2eMcpProtocolSelfCheck => run_e2e_mcp_protocol_self_check(),
         CheckKind::E2eHarnessWorkspaceCheck => run_e2e_harness_workspace_check(cfg),
         CheckKind::E2eNegativeSelfCheck(tag) => run_e2e_negative_self_check(tag, cfg),
+
+        CheckKind::EcosystemManifestCheck => run_ecosystem_manifest_check(chk, cfg, session),
+        CheckKind::EcosystemHelpCheck => run_ecosystem_help_check(chk, session),
+        CheckKind::EcosystemMcpToolsCheck => run_ecosystem_mcp_tools_check(chk, session),
+        CheckKind::EcosystemMcpReadOnlyCheck => run_ecosystem_mcp_readonly_check(chk, cfg, session),
+        CheckKind::EcosystemOfflineFunctionalCheck => {
+            run_ecosystem_offline_functional_check(chk, cfg, session)
+        }
+        CheckKind::EcosystemBoundary(tag) => run_ecosystem_boundary(chk, tag, cfg, session),
 
         CheckKind::DomainCargoCheckTest => run_domain_cargo_check_test(chk, cfg, session),
         CheckKind::DomainCliHelpAllItems => run_domain_cli_help(chk, session),
@@ -1061,8 +1071,8 @@ fn run_e2e_harness_workspace_check(cfg: &TierRunConfig) -> anyhow::Result<CheckO
         cfg.fixtures.root.display()
     );
     ensure!(
-        feature_groups().len() == 31,
-        "expected 31 feature groups in catalog"
+        feature_groups().len() == 34,
+        "expected 34 feature groups in catalog"
     );
     Ok(CheckOutcome::Pass(
         "e2e_harness workspace & fixture_manifest.json verified".to_string(),
@@ -3980,11 +3990,1039 @@ fn run_tier3_pairwise(
                 skip @ CheckOutcome::Skip(_) => Ok(skip),
             }
         }
+        "T3-35" => run_ecosystem_tier3_guap(session),
+        "T3-36" => run_ecosystem_tier3_robocopy(session),
+        "T3-37" => run_ecosystem_tier3_mail2mail(cfg, session),
         _ => {
             let fg = fg_for_check(chk)?;
             verify_suite_mutating_gate(fg, cfg, session)
         }
     }
+}
+
+fn find_python_exe() -> Option<String> {
+    for cand in ["python3", "python"] {
+        if Command::new(cand)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return Some(cand.to_string());
+        }
+    }
+    None
+}
+
+fn run_python_script(
+    script: &Path,
+    args: &[&str],
+    cwd: &Path,
+) -> anyhow::Result<Option<crate::workspace::CommandOutput>> {
+    let Some(py) = find_python_exe() else {
+        return Ok(None);
+    };
+    let mut cmd = Command::new(&py);
+    cmd.current_dir(cwd).arg(script).args(args);
+    let out = run_command_with_timeout(&mut cmd, CLI_TIMEOUT)?;
+    Ok(Some(out))
+}
+
+fn spawn_mail2mail_mcp(ws_dir: &Path) -> anyhow::Result<Option<McpSession>> {
+    let Some(py) = find_python_exe() else {
+        return Ok(None);
+    };
+    let script = ws_dir.join("mail2mcp.py");
+    ensure!(
+        script.is_file(),
+        "mail2mail missing mail2mcp.py at {}",
+        script.display()
+    );
+    let script_str = script.display().to_string();
+    let sess = McpSession::spawn(Path::new(&py), &[script_str.as_str()], &[])?;
+    Ok(Some(sess))
+}
+
+fn validate_mcp_tool_array(
+    tools: &[Value],
+    expected_count: usize,
+    suite_label: &str,
+) -> anyhow::Result<BTreeMap<String, Value>> {
+    ensure!(
+        tools.len() == expected_count,
+        "{suite_label} expected {expected_count} MCP tools, got {}",
+        tools.len()
+    );
+    let mut map = BTreeMap::new();
+    for tool in tools {
+        let name = tool
+            .get("name")
+            .and_then(Value::as_str)
+            .with_context(|| format!("{suite_label} tool entry missing 'name': {tool}"))?;
+        ensure!(
+            tool.get("description").and_then(Value::as_str).is_some(),
+            "{suite_label} tool '{name}' missing description"
+        );
+        ensure!(
+            tool.pointer("/inputSchema/type").and_then(Value::as_str) == Some("object"),
+            "{suite_label} tool '{name}' inputSchema.type != \"object\""
+        );
+        let ann = tool
+            .get("annotations")
+            .and_then(Value::as_object)
+            .with_context(|| format!("{suite_label} tool '{name}' missing annotations"))?;
+        ensure!(
+            ann.get("readOnlyHint").and_then(Value::as_bool).is_some()
+                && ann
+                    .get("destructiveHint")
+                    .and_then(Value::as_bool)
+                    .is_some(),
+            "{suite_label} tool '{name}' missing readOnlyHint/destructiveHint booleans"
+        );
+        map.insert(name.to_string(), tool.clone());
+    }
+    Ok(map)
+}
+
+fn run_ecosystem_manifest_check(
+    chk: &CatalogCheckDef,
+    cfg: &TierRunConfig,
+    session: &mut WorkspaceSession,
+) -> anyhow::Result<CheckOutcome> {
+    let fg = fg_for_check(chk)?;
+    let ws_dir = session.workspace_dir(fg.workspace);
+
+    for rel in ["metadata.json", "mcp.json", "LICENSE", "SECURITY.md"] {
+        let p = ws_dir.join(rel);
+        ensure!(p.is_file(), "{} missing {}", fg.name, p.display());
+    }
+    let meta_val: Value = serde_json::from_slice(&std::fs::read(ws_dir.join("metadata.json"))?)
+        .with_context(|| format!("{} metadata.json is not valid JSON", fg.name))?;
+    ensure!(
+        meta_val.is_object(),
+        "{} metadata.json must be a JSON object",
+        fg.name
+    );
+    let mcp_val: Value = serde_json::from_slice(&std::fs::read(ws_dir.join("mcp.json"))?)
+        .with_context(|| format!("{} mcp.json is not valid JSON", fg.name))?;
+    ensure!(
+        mcp_val.is_object(),
+        "{} mcp.json must be a JSON object",
+        fg.name
+    );
+
+    if fg.workspace == TargetWorkspace::Mail2Mail {
+        ensure!(
+            ws_dir.join("pyproject.toml").is_file() && ws_dir.join("mail2mcp.py").is_file(),
+            "mail2mail missing pyproject.toml or mail2mcp.py"
+        );
+        return Ok(CheckOutcome::Pass(
+            "mail2mail pyproject.toml, mail2mcp.py, metadata.json, mcp.json, LICENSE, SECURITY.md verified"
+                .to_string(),
+        ));
+    }
+
+    let cargo_toml = std::fs::read_to_string(ws_dir.join("Cargo.toml"))
+        .with_context(|| format!("missing {}/Cargo.toml", ws_dir.display()))?;
+    ensure!(
+        cargo_toml.contains("[workspace]"),
+        "{}/Cargo.toml missing [workspace] table",
+        ws_dir.display()
+    );
+    if !cfg.skip_cargo_build {
+        let crate_toml = ws_dir
+            .join("crates")
+            .join(fg.domain_crate)
+            .join("Cargo.toml");
+        if crate_toml.is_file() {
+            let out =
+                session.run_cargo_cached(&ws_dir, &["test", "--offline", "-p", fg.domain_crate])?;
+            ensure!(
+                out.success(),
+                "{} cargo test --offline -p {} failed: {}",
+                fg.name,
+                fg.domain_crate,
+                truncate_preview(&out.stderr, 350)
+            );
+            return Ok(CheckOutcome::Pass(format!(
+                "{} manifests + cargo test --offline -p {} passed",
+                fg.name, fg.domain_crate
+            )));
+        }
+    }
+    Ok(CheckOutcome::Pass(format!(
+        "{} Cargo.toml, metadata.json, mcp.json, LICENSE, SECURITY.md verified",
+        fg.name
+    )))
+}
+
+fn run_ecosystem_help_check(
+    chk: &CatalogCheckDef,
+    session: &mut WorkspaceSession,
+) -> anyhow::Result<CheckOutcome> {
+    let fg = fg_for_check(chk)?;
+    match fg.workspace {
+        TargetWorkspace::Guap => {
+            if let Err(skip) = require_domain_binary(TargetWorkspace::Guap, session)? {
+                return Ok(skip);
+            }
+            let help = session
+                .cached_help(TargetWorkspace::Guap)?
+                .context("missing guap --help output")?;
+            for tok in ["status", "runbook", "custody", "bundle", "mcp"] {
+                ensure!(
+                    help_contains_subcommand_token(&help, tok),
+                    "guap --help missing subcommand '{tok}'"
+                );
+            }
+            Ok(CheckOutcome::Pass(
+                "guap --help discovered status, runbook, custody, bundle, and mcp".to_string(),
+            ))
+        }
+        TargetWorkspace::Robocopy2Rust => {
+            if let Err(skip) = require_domain_binary(TargetWorkspace::Robocopy2Rust, session)? {
+                return Ok(skip);
+            }
+            let help = session
+                .cached_help(TargetWorkspace::Robocopy2Rust)?
+                .context("missing robocopy2rust --help output")?;
+            for tok in ["presets", "build", "parse", "decode", "mcp"] {
+                ensure!(
+                    help_contains_subcommand_token(&help, tok),
+                    "robocopy2rust --help missing subcommand '{tok}'"
+                );
+            }
+            Ok(CheckOutcome::Pass(
+                "robocopy2rust --help discovered presets, build, parse, decode, and mcp"
+                    .to_string(),
+            ))
+        }
+        TargetWorkspace::Mail2Mail => {
+            let ws_dir = session.workspace_dir(TargetWorkspace::Mail2Mail);
+            let script = ws_dir.join("mail2mcp.py");
+            let Some(out) = run_python_script(&script, &["--help"], &ws_dir)? else {
+                return Ok(CheckOutcome::Skip(
+                    "python3/python not found on PATH; skipping mail2mail --help".to_string(),
+                ));
+            };
+            ensure!(
+                out.success(),
+                "mail2mcp.py --help failed: {}",
+                truncate_preview(&out.stderr, 250)
+            );
+            ensure!(
+                out.stdout.contains("--tools") && out.stdout.contains("--allow-mutating"),
+                "mail2mcp.py --help missing --tools / --allow-mutating flags"
+            );
+            Ok(CheckOutcome::Pass(
+                "mail2mail mail2mcp.py --help discovered --tools and --allow-mutating".to_string(),
+            ))
+        }
+        other => bail!("unexpected ecosystem workspace {other:?}"),
+    }
+}
+
+fn run_ecosystem_mcp_tools_check(
+    chk: &CatalogCheckDef,
+    session: &mut WorkspaceSession,
+) -> anyhow::Result<CheckOutcome> {
+    let fg = fg_for_check(chk)?;
+    match fg.workspace {
+        TargetWorkspace::Guap => {
+            if let Err(skip) = require_domain_binary(TargetWorkspace::Guap, session)? {
+                return Ok(skip);
+            }
+            let tmp = TempDir::new()?;
+            let state_str = tmp.path().join("state").display().to_string();
+            let out = session
+                .run_cli(
+                    TargetWorkspace::Guap,
+                    &["--offline", "--state-dir", &state_str, "mcp", "--tools"],
+                )?
+                .context("guap binary missing")?;
+            ensure!(
+                out.success(),
+                "guap mcp --tools failed: {}",
+                truncate_preview(&out.stderr, 250)
+            );
+            let tools: Vec<Value> = serde_json::from_str(&out.stdout)
+                .context("guap mcp --tools stdout is not JSON array")?;
+            let compact_len = serde_json::to_string(&tools)?.len();
+            ensure!(
+                compact_len < 4800,
+                "guap 6 meta-tools exceeded compact prompt budget: {compact_len} bytes"
+            );
+            let map = validate_mcp_tool_array(&tools, 6, "guap")?;
+            for expected in [
+                "guap_host_summary",
+                "guap_find_tools",
+                "guap_call_readonly",
+                "guap_run_runbook",
+                "guap_stage_fix",
+                "guap_manage_schedule",
+            ] {
+                ensure!(
+                    map.contains_key(expected),
+                    "guap mcp --tools missing meta-tool '{expected}'"
+                );
+            }
+            Ok(CheckOutcome::Pass(format!(
+                "guap mcp --tools validated 6 annotated meta-tools ({compact_len} compact bytes)"
+            )))
+        }
+        TargetWorkspace::Robocopy2Rust => {
+            if let Err(skip) = require_domain_binary(TargetWorkspace::Robocopy2Rust, session)? {
+                return Ok(skip);
+            }
+            let tools = session
+                .cached_mcp_tools(TargetWorkspace::Robocopy2Rust)?
+                .context("missing robocopy2rust mcp --tools output")?;
+            let map = validate_mcp_tool_array(&tools, 9, "robocopy2rust")?;
+            for ro in ["robocopy2rust_environment", "robocopy2rust_presets"] {
+                let tool = map.get(ro).with_context(|| format!("missing {ro}"))?;
+                ensure!(
+                    tool.pointer("/annotations/readOnlyHint")
+                        .and_then(Value::as_bool)
+                        == Some(true),
+                    "robocopy2rust '{ro}' readOnlyHint != true"
+                );
+            }
+            for mut_t in ["robocopy2rust_run", "robocopy2rust_profiles"] {
+                let tool = map.get(mut_t).with_context(|| format!("missing {mut_t}"))?;
+                ensure!(
+                    tool.pointer("/annotations/readOnlyHint")
+                        .and_then(Value::as_bool)
+                        == Some(false)
+                        && tool
+                            .pointer("/annotations/destructiveHint")
+                            .and_then(Value::as_bool)
+                            == Some(true),
+                    "robocopy2rust '{mut_t}' expected readOnlyHint=false, destructiveHint=true"
+                );
+            }
+            Ok(CheckOutcome::Pass(
+                "robocopy2rust mcp --tools validated 9 annotated tools".to_string(),
+            ))
+        }
+        TargetWorkspace::Mail2Mail => {
+            let ws_dir = session.workspace_dir(TargetWorkspace::Mail2Mail);
+            let script = ws_dir.join("mail2mcp.py");
+            let Some(out) = run_python_script(&script, &["--tools"], &ws_dir)? else {
+                return Ok(CheckOutcome::Skip(
+                    "python3/python not found on PATH; skipping mail2mail --tools".to_string(),
+                ));
+            };
+            ensure!(
+                out.success(),
+                "mail2mcp.py --tools failed: {}",
+                truncate_preview(&out.stderr, 250)
+            );
+            let tools: Vec<Value> = serde_json::from_str(&out.stdout)
+                .context("mail2mcp.py --tools stdout is not JSON array")?;
+            let map = validate_mcp_tool_array(&tools, 5, "mail2mail")?;
+            for ro in ["mail2mail_info", "mail2mail_sniff", "mail2mail_audit"] {
+                let tool = map.get(ro).with_context(|| format!("missing {ro}"))?;
+                ensure!(
+                    tool.pointer("/annotations/readOnlyHint")
+                        .and_then(Value::as_bool)
+                        == Some(true),
+                    "mail2mail '{ro}' readOnlyHint != true"
+                );
+            }
+            for mut_t in ["mail2mail_convert", "mail2mail_split"] {
+                let tool = map.get(mut_t).with_context(|| format!("missing {mut_t}"))?;
+                ensure!(
+                    tool.pointer("/annotations/readOnlyHint")
+                        .and_then(Value::as_bool)
+                        == Some(false),
+                    "mail2mail '{mut_t}' readOnlyHint != false"
+                );
+            }
+            Ok(CheckOutcome::Pass(
+                "mail2mail mail2mcp.py --tools validated 5 annotated tools".to_string(),
+            ))
+        }
+        other => bail!("unexpected ecosystem workspace {other:?}"),
+    }
+}
+
+fn run_ecosystem_mcp_readonly_check(
+    chk: &CatalogCheckDef,
+    cfg: &TierRunConfig,
+    session: &mut WorkspaceSession,
+) -> anyhow::Result<CheckOutcome> {
+    let fg = fg_for_check(chk)?;
+    match fg.workspace {
+        TargetWorkspace::Guap => {
+            let bin = match require_domain_binary(TargetWorkspace::Guap, session)? {
+                Ok(b) => b,
+                Err(skip) => return Ok(skip),
+            };
+            let tmp = TempDir::new()?;
+            let state_str = tmp.path().join("state").display().to_string();
+            let mut mcp =
+                McpSession::spawn(&bin, &["--offline", "--state-dir", &state_str, "mcp"], &[])?;
+            mcp.initialize()?;
+            mcp.ping()?;
+            let listed = mcp.tools_list()?;
+            ensure!(listed.len() == 6, "guap tools/list expected 6 meta-tools");
+            let summary = mcp.tools_call("guap_host_summary", json!({}))?;
+            let summary_txt = assert_tool_call_ok(&summary, "guap_host_summary")?;
+            let _: Value = serde_json::from_str(&summary_txt)?;
+            let found = mcp.tools_call("guap_find_tools", json!({ "query": "process" }))?;
+            let found_txt = assert_tool_call_ok(&found, "guap_find_tools")?;
+            let _: Value = serde_json::from_str(&found_txt)?;
+            let _ = mcp.close()?;
+            Ok(CheckOutcome::Pass(
+                "guap MCP 2024-11-05 initialize/ping/tools/list/call verified".to_string(),
+            ))
+        }
+        TargetWorkspace::Robocopy2Rust => {
+            let bin = match require_domain_binary(TargetWorkspace::Robocopy2Rust, session)? {
+                Ok(b) => b,
+                Err(skip) => return Ok(skip),
+            };
+            let mut mcp = McpSession::spawn(&bin, &["mcp"], &[])?;
+            mcp.initialize()?;
+            mcp.ping()?;
+            let listed = mcp.tools_list()?;
+            ensure!(
+                listed.len() == 9,
+                "robocopy2rust tools/list expected 9 tools"
+            );
+            for (tool, args) in [
+                ("robocopy2rust_environment", json!({})),
+                ("robocopy2rust_presets", json!({})),
+                ("robocopy2rust_decode_exit_code", json!({ "code": 1 })),
+            ] {
+                let resp = mcp.tools_call(tool, args)?;
+                let txt = assert_tool_call_ok(&resp, tool)?;
+                let _: Value = serde_json::from_str(&txt)?;
+            }
+            let _ = mcp.close()?;
+            Ok(CheckOutcome::Pass(
+                "robocopy2rust MCP 2024-11-05 initialize/ping/tools/list/call verified".to_string(),
+            ))
+        }
+        TargetWorkspace::Mail2Mail => {
+            let ws_dir = session.workspace_dir(TargetWorkspace::Mail2Mail);
+            let Some(mut mcp) = spawn_mail2mail_mcp(&ws_dir)? else {
+                return Ok(CheckOutcome::Skip(
+                    "python3/python not found on PATH; skipping mail2mail MCP check".to_string(),
+                ));
+            };
+            mcp.initialize()?;
+            mcp.ping()?;
+            let listed = mcp.tools_list()?;
+            ensure!(listed.len() == 5, "mail2mail tools/list expected 5 tools");
+            let info_resp = mcp.tools_call("mail2mail_info", json!({}))?;
+            let info_txt = assert_tool_call_ok(&info_resp, "mail2mail_info")?;
+            let _: Value = serde_json::from_str(&info_txt)?;
+            let eml_path = cfg.fixtures.mail_dir.join("sample_attachment.eml");
+            let sniff_resp = mcp.tools_call(
+                "mail2mail_sniff",
+                json!({ "path": eml_path.display().to_string() }),
+            )?;
+            let sniff_txt = assert_tool_call_ok(&sniff_resp, "mail2mail_sniff")?;
+            let sniff_val: Value = serde_json::from_str(&sniff_txt)?;
+            ensure!(
+                sniff_val.get("format").and_then(Value::as_str) == Some("EML"),
+                "mail2mail_sniff expected format=EML, got {sniff_val}"
+            );
+            let _ = mcp.close()?;
+            Ok(CheckOutcome::Pass(
+                "mail2mail MCP 2024-11-05 initialize/ping/info/sniff verified".to_string(),
+            ))
+        }
+        other => bail!("unexpected ecosystem workspace {other:?}"),
+    }
+}
+
+fn run_ecosystem_offline_functional_check(
+    chk: &CatalogCheckDef,
+    cfg: &TierRunConfig,
+    session: &mut WorkspaceSession,
+) -> anyhow::Result<CheckOutcome> {
+    let fg = fg_for_check(chk)?;
+    match fg.workspace {
+        TargetWorkspace::Guap => {
+            if let Err(skip) = require_domain_binary(TargetWorkspace::Guap, session)? {
+                return Ok(skip);
+            }
+            let tmp = TempDir::new()?;
+            let state_str = tmp.path().join("state").display().to_string();
+
+            let st = session
+                .run_cli(
+                    TargetWorkspace::Guap,
+                    &["--offline", "--state-dir", &state_str, "status", "--json"],
+                )?
+                .context("guap binary missing")?;
+            ensure!(
+                st.success(),
+                "guap status --json failed: {}",
+                truncate_preview(&st.stderr, 200)
+            );
+            let st_val: Value = serde_json::from_str(&st.stdout)?;
+            ensure!(
+                st_val.get("appliance").is_some() && st_val.get("suites").is_some(),
+                "guap status --json missing appliance/suites"
+            );
+
+            let rb = session
+                .run_cli(
+                    TargetWorkspace::Guap,
+                    &[
+                        "--offline",
+                        "--state-dir",
+                        &state_str,
+                        "runbook",
+                        "list",
+                        "--json",
+                    ],
+                )?
+                .context("guap binary missing")?;
+            ensure!(
+                rb.success(),
+                "guap runbook list --json failed: {}",
+                truncate_preview(&rb.stderr, 200)
+            );
+            let rb_val: Value = serde_json::from_str(&rb.stdout)?;
+            ensure!(
+                rb_val.as_array().is_some_and(|a| !a.is_empty()),
+                "guap runbook list --json returned empty list"
+            );
+
+            let cv = session
+                .run_cli(
+                    TargetWorkspace::Guap,
+                    &[
+                        "--offline",
+                        "--state-dir",
+                        &state_str,
+                        "custody",
+                        "verify",
+                        "--json",
+                    ],
+                )?
+                .context("guap binary missing")?;
+            ensure!(
+                cv.success(),
+                "guap custody verify --json failed: {}",
+                truncate_preview(&cv.stderr, 200)
+            );
+            let cv_val: Value = serde_json::from_str(&cv.stdout)?;
+            ensure!(
+                cv_val.get("verified").and_then(Value::as_bool) == Some(true),
+                "guap custody verify --json expected verified=true, got {cv_val}"
+            );
+            Ok(CheckOutcome::Pass(
+                "guap offline status, runbook list, and custody verify passed".to_string(),
+            ))
+        }
+        TargetWorkspace::Robocopy2Rust => {
+            if let Err(skip) = require_domain_binary(TargetWorkspace::Robocopy2Rust, session)? {
+                return Ok(skip);
+            }
+            for (args, desc) in [
+                (&["presets", "--json"][..], "presets"),
+                (&["decode", "1", "--json"][..], "decode 1"),
+                (&["env", "--json"][..], "env"),
+            ] {
+                let out = session
+                    .run_cli(TargetWorkspace::Robocopy2Rust, args)?
+                    .context("robocopy2rust binary missing")?;
+                assert_not_clap_usage_error(&format!("robocopy2rust {desc}"), &out)?;
+                ensure!(
+                    out.success(),
+                    "robocopy2rust {desc} failed: {}",
+                    truncate_preview(&out.stderr, 200)
+                );
+                let _: Value = serde_json::from_str(out.stdout.trim())
+                    .with_context(|| format!("robocopy2rust {desc} stdout is not valid JSON"))?;
+            }
+            Ok(CheckOutcome::Pass(
+                "robocopy2rust offline presets, decode, and env CLI JSON passed".to_string(),
+            ))
+        }
+        TargetWorkspace::Mail2Mail => {
+            let ws_dir = session.workspace_dir(TargetWorkspace::Mail2Mail);
+            let Some(mut mcp) = spawn_mail2mail_mcp(&ws_dir)? else {
+                return Ok(CheckOutcome::Skip(
+                    "python3/python not found on PATH; skipping mail2mail audit check".to_string(),
+                ));
+            };
+            mcp.initialize()?;
+            let eml_path = cfg.fixtures.mail_dir.join("sample_attachment.eml");
+            let resp = mcp.tools_call(
+                "mail2mail_audit",
+                json!({ "path": eml_path.display().to_string() }),
+            )?;
+            let txt = assert_tool_call_ok(&resp, "mail2mail_audit")?;
+            let val: Value = serde_json::from_str(&txt)?;
+            ensure!(
+                val.get("status").and_then(Value::as_str) == Some("success")
+                    && val.get("total_items").and_then(Value::as_u64).unwrap_or(0) >= 1
+                    && !val
+                        .get("root_sha256")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .is_empty(),
+                "mail2mail_audit returned unexpected payload: {val}"
+            );
+            let _ = mcp.close()?;
+            Ok(CheckOutcome::Pass(
+                "mail2mail offline read-only audit computed SHA-256 root on sample_attachment.eml"
+                    .to_string(),
+            ))
+        }
+        other => bail!("unexpected ecosystem workspace {other:?}"),
+    }
+}
+
+fn spawn_ecosystem_mcp(
+    ws: TargetWorkspace,
+    session: &mut WorkspaceSession,
+    state_tmp: &TempDir,
+) -> anyhow::Result<Result<McpSession, CheckOutcome>> {
+    match ws {
+        TargetWorkspace::Guap => {
+            let bin = match require_domain_binary(TargetWorkspace::Guap, session)? {
+                Ok(b) => b,
+                Err(skip) => return Ok(Err(skip)),
+            };
+            let state_str = state_tmp.path().join("state").display().to_string();
+            Ok(Ok(McpSession::spawn(
+                &bin,
+                &["--offline", "--state-dir", &state_str, "mcp"],
+                &[],
+            )?))
+        }
+        TargetWorkspace::Robocopy2Rust => {
+            let bin = match require_domain_binary(TargetWorkspace::Robocopy2Rust, session)? {
+                Ok(b) => b,
+                Err(skip) => return Ok(Err(skip)),
+            };
+            Ok(Ok(McpSession::spawn(&bin, &["mcp"], &[])?))
+        }
+        TargetWorkspace::Mail2Mail => {
+            let ws_dir = session.workspace_dir(TargetWorkspace::Mail2Mail);
+            match spawn_mail2mail_mcp(&ws_dir)? {
+                Some(s) => Ok(Ok(s)),
+                None => Ok(Err(CheckOutcome::Skip(
+                    "python3/python not found on PATH; skipping mail2mail MCP boundary".to_string(),
+                ))),
+            }
+        }
+        other => bail!("unexpected ecosystem workspace {other:?}"),
+    }
+}
+
+fn run_ecosystem_boundary(
+    chk: &CatalogCheckDef,
+    tag: &str,
+    cfg: &TierRunConfig,
+    session: &mut WorkspaceSession,
+) -> anyhow::Result<CheckOutcome> {
+    let fg = fg_for_check(chk)?;
+    let tmp = TempDir::new()?;
+
+    match tag {
+        "missing_target" => match fg.workspace {
+            TargetWorkspace::Guap => {
+                if let Err(skip) = require_domain_binary(TargetWorkspace::Guap, session)? {
+                    return Ok(skip);
+                }
+                let state_str = tmp.path().join("state").display().to_string();
+                let missing_dir = tmp.path().join("definitely_missing_bundle");
+                let missing_str = missing_dir.display().to_string();
+                let out = session
+                    .run_cli(
+                        TargetWorkspace::Guap,
+                        &[
+                            "--offline",
+                            "--state-dir",
+                            &state_str,
+                            "bundle",
+                            "verify",
+                            "--dir",
+                            &missing_str,
+                        ],
+                    )?
+                    .context("guap binary missing")?;
+                assert_not_clap_usage_error("guap bundle verify missing dir", &out)?;
+                ensure!(
+                    !out.success(),
+                    "guap bundle verify unexpectedly succeeded on missing dir"
+                );
+                Ok(CheckOutcome::Pass(
+                    "guap bundle verify rejected missing directory cleanly".to_string(),
+                ))
+            }
+            TargetWorkspace::Robocopy2Rust => {
+                let mut mcp = match spawn_ecosystem_mcp(fg.workspace, session, &tmp)? {
+                    Ok(m) => m,
+                    Err(skip) => return Ok(skip),
+                };
+                mcp.initialize()?;
+                let missing_rcj = tmp.path().join("missing_job.rcj");
+                let resp = mcp.tools_call(
+                    "robocopy2rust_parse_command",
+                    json!({ "rcj_path": missing_rcj.display().to_string() }),
+                )?;
+                let is_err = resp
+                    .pointer("/result/isError")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    || resp.get("error").is_some();
+                ensure!(
+                    is_err,
+                    "robocopy2rust_parse_command unexpectedly succeeded on missing .rcj: {resp}"
+                );
+                mcp.ping()?;
+                let _ = mcp.close()?;
+                Ok(CheckOutcome::Pass(
+                    "robocopy2rust rejected missing .rcj file without panic".to_string(),
+                ))
+            }
+            TargetWorkspace::Mail2Mail => {
+                let mut mcp = match spawn_ecosystem_mcp(fg.workspace, session, &tmp)? {
+                    Ok(m) => m,
+                    Err(skip) => return Ok(skip),
+                };
+                mcp.initialize()?;
+                let missing_eml = tmp.path().join("missing_mail.eml");
+                let resp = mcp.tools_call(
+                    "mail2mail_sniff",
+                    json!({ "path": missing_eml.display().to_string() }),
+                )?;
+                let is_err = resp
+                    .pointer("/result/isError")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    || resp.get("error").is_some();
+                ensure!(
+                    is_err,
+                    "mail2mail_sniff unexpectedly succeeded on missing path: {resp}"
+                );
+                mcp.ping()?;
+                let _ = mcp.close()?;
+                Ok(CheckOutcome::Pass(
+                    "mail2mail_sniff rejected missing file without crashing".to_string(),
+                ))
+            }
+            other => bail!("unexpected ecosystem workspace {other:?}"),
+        },
+        "invalid_flag" => match fg.workspace {
+            TargetWorkspace::Guap | TargetWorkspace::Robocopy2Rust => {
+                if let Err(skip) = require_domain_binary(fg.workspace, session)? {
+                    return Ok(skip);
+                }
+                let out = session
+                    .run_cli(fg.workspace, &["--nonexistent-flag-e2e"])?
+                    .context("binary missing")?;
+                ensure!(
+                    !out.success(),
+                    "{} unexpectedly accepted --nonexistent-flag-e2e",
+                    fg.name
+                );
+                Ok(CheckOutcome::Pass(format!(
+                    "{} rejected invalid CLI flag cleanly",
+                    fg.name
+                )))
+            }
+            TargetWorkspace::Mail2Mail => {
+                let mut mcp = match spawn_ecosystem_mcp(fg.workspace, session, &tmp)? {
+                    Ok(m) => m,
+                    Err(skip) => return Ok(skip),
+                };
+                mcp.initialize()?;
+                let resp = mcp.send_raw_line_and_read(
+                    r#"{"jsonrpc":"2.0","id":77,"method":"__nonexistent/method","params":{}}"#,
+                )?;
+                ensure!(
+                    resp.pointer("/error/code").and_then(Value::as_i64) == Some(-32601),
+                    "mail2mail expected -32601 on unsupported JSON-RPC method, got {resp}"
+                );
+                mcp.ping()?;
+                let _ = mcp.close()?;
+                Ok(CheckOutcome::Pass(
+                    "mail2mail rejected unsupported JSON-RPC method with -32601".to_string(),
+                ))
+            }
+            other => bail!("unexpected ecosystem workspace {other:?}"),
+        },
+        "malformed_jsonrpc" => {
+            let mut mcp = match spawn_ecosystem_mcp(fg.workspace, session, &tmp)? {
+                Ok(m) => m,
+                Err(skip) => return Ok(skip),
+            };
+            mcp.initialize()?;
+            let parse_resp = mcp.send_raw_line_and_read("{bad json")?;
+            ensure!(
+                parse_resp.pointer("/error/code").and_then(Value::as_i64) == Some(-32700),
+                "{} expected -32700 parse error on malformed JSON, got {parse_resp}",
+                fg.name
+            );
+            mcp.ping()?;
+            let _ = mcp.close()?;
+            Ok(CheckOutcome::Pass(format!(
+                "{} rejected malformed JSON-RPC with -32700 and stayed responsive",
+                fg.name
+            )))
+        }
+        "unknown_tool_and_bad_args" => {
+            let mut mcp = match spawn_ecosystem_mcp(fg.workspace, session, &tmp)? {
+                Ok(m) => m,
+                Err(skip) => return Ok(skip),
+            };
+            mcp.initialize()?;
+            let sample_tool = match fg.workspace {
+                TargetWorkspace::Guap => "guap_find_tools",
+                TargetWorkspace::Robocopy2Rust => "robocopy2rust_presets",
+                TargetWorkspace::Mail2Mail => "mail2mail_info",
+                other => bail!("unexpected ecosystem workspace {other:?}"),
+            };
+            let bad_args = mcp.tools_call(sample_tool, json!("not_an_object"))?;
+            ensure!(
+                bad_args.pointer("/error/code").and_then(Value::as_i64) == Some(-32602),
+                "{} expected -32602 for non-object arguments on '{sample_tool}', got {bad_args}",
+                fg.name
+            );
+            let unknown = mcp.tools_call("__nonexistent_e2e_tool", json!({}))?;
+            ensure!(
+                unknown.pointer("/error/code").and_then(Value::as_i64) == Some(-32601),
+                "{} expected -32601 for unknown tool, got {unknown}",
+                fg.name
+            );
+            mcp.ping()?;
+            let _ = mcp.close()?;
+            Ok(CheckOutcome::Pass(format!(
+                "{} rejected -32602 bad args and -32601 unknown tool",
+                fg.name
+            )))
+        }
+        "mutating_policy_gate" => {
+            let mut mcp = match spawn_ecosystem_mcp(fg.workspace, session, &tmp)? {
+                Ok(m) => m,
+                Err(skip) => return Ok(skip),
+            };
+            mcp.initialize()?;
+            let (tool, args) = match fg.workspace {
+                TargetWorkspace::Guap => (
+                    "guap_call_readonly",
+                    json!({ "tool": "sys2rust/service_set_start_mode" }),
+                ),
+                TargetWorkspace::Robocopy2Rust => (
+                    "robocopy2rust_run",
+                    json!({
+                        "preset": "exact-mirror",
+                        "source": "C:\\Src",
+                        "destination": "D:\\Dst"
+                    }),
+                ),
+                TargetWorkspace::Mail2Mail => {
+                    let eml_path = cfg.fixtures.mail_dir.join("sample_attachment.eml");
+                    let out_dir = tmp.path().join("denied_out");
+                    (
+                        "mail2mail_convert",
+                        json!({
+                            "source": eml_path.display().to_string(),
+                            "destination": out_dir.display().to_string()
+                        }),
+                    )
+                }
+                other => bail!("unexpected ecosystem workspace {other:?}"),
+            };
+            let resp = mcp.tools_call(tool, args)?;
+            ensure!(
+                resp.pointer("/error/code").and_then(Value::as_i64) == Some(-32003),
+                "{} expected JSON-RPC -32003 SAFETY REFUSAL on '{tool}', got {resp}",
+                fg.name
+            );
+            mcp.ping()?;
+            let _ = mcp.close()?;
+            Ok(CheckOutcome::Pass(format!(
+                "{} enforced ReadOnlyOnly -32003 SAFETY REFUSAL on '{tool}'",
+                fg.name
+            )))
+        }
+        other => bail!("unknown ecosystem boundary tag '{other}'"),
+    }
+}
+
+fn run_ecosystem_tier3_guap(session: &mut WorkspaceSession) -> anyhow::Result<CheckOutcome> {
+    let bin = match require_domain_binary(TargetWorkspace::Guap, session)? {
+        Ok(b) => b,
+        Err(skip) => return Ok(skip),
+    };
+    let tmp = TempDir::new()?;
+    let state_str = tmp.path().join("state").display().to_string();
+
+    let csv_out = session
+        .run_cli(
+            TargetWorkspace::Guap,
+            &[
+                "--offline",
+                "--state-dir",
+                &state_str,
+                "suites",
+                "--format",
+                "csv",
+            ],
+        )?
+        .context("guap binary missing")?;
+    ensure!(
+        csv_out.success(),
+        "guap suites --format csv failed: {}",
+        truncate_preview(&csv_out.stderr, 200)
+    );
+    verify_csv_formula_neutralization_min_rows(csv_out.stdout.as_bytes(), &[], 10)?;
+
+    let mut mcp = McpSession::spawn(&bin, &["--offline", "--state-dir", &state_str, "mcp"], &[])?;
+    mcp.initialize()?;
+    let preview = mcp.tools_call(
+        "guap_stage_fix",
+        json!({
+            "tool": "sys2rust/service_set_start_mode",
+            "arguments": { "target": "Fax" },
+            "rationale": "e2e dry-run check",
+            "rollback_hint": "undo",
+            "dry_run": true
+        }),
+    )?;
+    let preview_txt = assert_tool_call_ok(&preview, "guap_stage_fix")?;
+    let preview_val: Value = serde_json::from_str(&preview_txt)?;
+    ensure!(
+        preview_val.get("dry_run").and_then(Value::as_bool) == Some(true)
+            && preview_val.get("staged").and_then(Value::as_bool) == Some(false),
+        "guap_stage_fix dry_run=true expected {{staged:false, dry_run:true}}, got {preview_val}"
+    );
+    let staged = mcp.tools_call(
+        "guap_stage_fix",
+        json!({
+            "tool": "sys2rust/service_set_start_mode",
+            "arguments": { "target": "Fax" },
+            "rationale": "e2e stage check",
+            "rollback_hint": "undo"
+        }),
+    )?;
+    let staged_txt = assert_tool_call_ok(&staged, "guap_stage_fix")?;
+    let staged_val: Value = serde_json::from_str(&staged_txt)?;
+    ensure!(
+        staged_val.get("staged").and_then(Value::as_bool) == Some(true),
+        "guap_stage_fix expected staged=true, got {staged_val}"
+    );
+    let _ = mcp.close()?;
+    Ok(CheckOutcome::Pass(
+        "T3-35 guap neutralized suites CSV + guap_stage_fix dry_run & staging verified".to_string(),
+    ))
+}
+
+fn run_ecosystem_tier3_robocopy(session: &mut WorkspaceSession) -> anyhow::Result<CheckOutcome> {
+    let bin = match require_domain_binary(TargetWorkspace::Robocopy2Rust, session)? {
+        Ok(b) => b,
+        Err(skip) => return Ok(skip),
+    };
+    let mut mcp = McpSession::spawn(&bin, &["mcp"], &[])?;
+    mcp.initialize()?;
+    let built = mcp.tools_call(
+        "robocopy2rust_build_command",
+        json!({
+            "preset": "exact-mirror",
+            "source": "C:\\Src",
+            "destination": "D:\\Dst",
+            "dry_run": true
+        }),
+    )?;
+    let built_txt = assert_tool_call_ok(&built, "robocopy2rust_build_command")?;
+    let built_val: Value = serde_json::from_str(&built_txt)?;
+    let cmd_line = built_val
+        .get("command_line")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    ensure!(
+        cmd_line.contains("/L"),
+        "robocopy2rust_build_command with dry_run=true missing /L flag: {cmd_line}"
+    );
+
+    let run_denied = mcp.tools_call(
+        "robocopy2rust_run",
+        json!({
+            "preset": "exact-mirror",
+            "source": "C:\\Src",
+            "destination": "D:\\Dst"
+        }),
+    )?;
+    ensure!(
+        run_denied.pointer("/error/code").and_then(Value::as_i64) == Some(-32003),
+        "robocopy2rust_run expected -32003 under ReadOnlyOnly, got {run_denied}"
+    );
+
+    let prof_denied = mcp.tools_call(
+        "robocopy2rust_profiles",
+        json!({ "action": "save", "name": "e2e_blocked", "description": "denied" }),
+    )?;
+    ensure!(
+        prof_denied.pointer("/error/code").and_then(Value::as_i64) == Some(-32003),
+        "robocopy2rust_profiles save expected -32003 under ReadOnlyOnly, got {prof_denied}"
+    );
+    let _ = mcp.close()?;
+    Ok(CheckOutcome::Pass(
+        "T3-36 robocopy2rust /L dry-run builder + -32003 gates on run & profiles save verified"
+            .to_string(),
+    ))
+}
+
+fn run_ecosystem_tier3_mail2mail(
+    cfg: &TierRunConfig,
+    session: &mut WorkspaceSession,
+) -> anyhow::Result<CheckOutcome> {
+    let ws_dir = session.workspace_dir(TargetWorkspace::Mail2Mail);
+    let Some(mut mcp) = spawn_mail2mail_mcp(&ws_dir)? else {
+        return Ok(CheckOutcome::Skip(
+            "python3/python not found on PATH; skipping T3-37 mail2mail".to_string(),
+        ));
+    };
+    mcp.initialize()?;
+    let tmp = TempDir::new()?;
+    let eml_path = cfg.fixtures.mail_dir.join("sample_attachment.eml");
+    let eml_str = eml_path.display().to_string();
+
+    let sniff = mcp.tools_call("mail2mail_sniff", json!({ "path": eml_str }))?;
+    let sniff_txt = assert_tool_call_ok(&sniff, "mail2mail_sniff")?;
+    let sniff_val: Value = serde_json::from_str(&sniff_txt)?;
+    ensure!(
+        sniff_val.get("format").and_then(Value::as_str) == Some("EML"),
+        "T3-37 mail2mail_sniff expected format=EML, got {sniff_val}"
+    );
+
+    let conv_denied = mcp.tools_call(
+        "mail2mail_convert",
+        json!({
+            "source": eml_str,
+            "destination": tmp.path().join("conv_out").display().to_string()
+        }),
+    )?;
+    ensure!(
+        conv_denied.pointer("/error/code").and_then(Value::as_i64) == Some(-32003),
+        "T3-37 mail2mail_convert expected -32003, got {conv_denied}"
+    );
+
+    let split_denied = mcp.tools_call(
+        "mail2mail_split",
+        json!({
+            "source": eml_str,
+            "destination_dir": tmp.path().join("split_out").display().to_string()
+        }),
+    )?;
+    ensure!(
+        split_denied.pointer("/error/code").and_then(Value::as_i64) == Some(-32003),
+        "T3-37 mail2mail_split expected -32003, got {split_denied}"
+    );
+    let _ = mcp.close()?;
+    Ok(CheckOutcome::Pass(
+        "T3-37 mail2mail offline EML sniff + -32003 gates on convert & split verified".to_string(),
+    ))
 }
 
 fn verify_downstream_gui_wiring(guap_root: &Path) -> anyhow::Result<usize> {
@@ -4107,9 +5145,224 @@ fn run_tier4_scenario(
         };
 
         return Ok(CheckOutcome::Pass(format!(
-            "T4-S16 meta gate verified ({}/{} fixtures, 360 catalog checks, {downstream_win32_count} downstream ComCtl v6 win32 crates, {cargo_summary})",
+            "T4-S16 meta gate verified ({}/{} fixtures, 396 catalog checks, {downstream_win32_count} downstream ComCtl v6 win32 crates, {cargo_summary})",
             fix_report.verified_files, fix_report.total_files
         )));
+    }
+
+    if id == "T4-S17" {
+        if let Err(skip) = require_domain_binary(TargetWorkspace::Guap, session)? {
+            return Ok(skip);
+        }
+        let tmp = TempDir::new()?;
+        let state_str = tmp.path().join("state").display().to_string();
+        let bundle_dir = tmp.path().join("bundle");
+        let bundle_str = bundle_dir.display().to_string();
+
+        let rb_out = session
+            .run_cli(
+                TargetWorkspace::Guap,
+                &[
+                    "--offline",
+                    "--state-dir",
+                    &state_str,
+                    "runbook",
+                    "run",
+                    "health_and_security_posture",
+                    "--json",
+                ],
+            )?
+            .context("guap binary missing")?;
+        ensure!(
+            rb_out.success(),
+            "T4-S17 guap runbook run failed: {}",
+            truncate_preview(&rb_out.stderr, 250)
+        );
+        let _: Value = serde_json::from_str(&rb_out.stdout)?;
+
+        let cv_out = session
+            .run_cli(
+                TargetWorkspace::Guap,
+                &[
+                    "--offline",
+                    "--state-dir",
+                    &state_str,
+                    "custody",
+                    "verify",
+                    "--json",
+                ],
+            )?
+            .context("guap binary missing")?;
+        ensure!(
+            cv_out.success(),
+            "T4-S17 guap custody verify failed: {}",
+            truncate_preview(&cv_out.stderr, 250)
+        );
+        let cv_val: Value = serde_json::from_str(&cv_out.stdout)?;
+        ensure!(
+            cv_val.get("verified").and_then(Value::as_bool) == Some(true),
+            "T4-S17 custody verify did not return verified=true: {cv_val}"
+        );
+
+        let create_out = session
+            .run_cli(
+                TargetWorkspace::Guap,
+                &[
+                    "--offline",
+                    "--state-dir",
+                    &state_str,
+                    "bundle",
+                    "create",
+                    "--out",
+                    &bundle_str,
+                ],
+            )?
+            .context("guap binary missing")?;
+        ensure!(
+            create_out.success(),
+            "T4-S17 guap bundle create failed: {}",
+            truncate_preview(&create_out.stderr, 250)
+        );
+
+        let verify_out = session
+            .run_cli(
+                TargetWorkspace::Guap,
+                &[
+                    "--offline",
+                    "--state-dir",
+                    &state_str,
+                    "bundle",
+                    "verify",
+                    "--dir",
+                    &bundle_str,
+                ],
+            )?
+            .context("guap binary missing")?;
+        ensure!(
+            verify_out.success(),
+            "T4-S17 guap bundle verify failed: {}",
+            truncate_preview(&verify_out.stderr, 250)
+        );
+
+        let manifest_bytes = std::fs::read(bundle_dir.join("portable-manifest.custody.json"))?;
+        verify_custody_manifest(&manifest_bytes, false)?;
+        return Ok(CheckOutcome::Pass(
+            "T4-S17 guap offline runbook + custody verify + Merkle-verified portable bundle round-trip passed"
+                .to_string(),
+        ));
+    }
+
+    if id == "T4-S18" {
+        let bin = match require_domain_binary(TargetWorkspace::Robocopy2Rust, session)? {
+            Ok(b) => b,
+            Err(skip) => return Ok(skip),
+        };
+        let mut mcp = McpSession::spawn(&bin, &["mcp"], &[])?;
+        mcp.initialize()?;
+        let built = mcp.tools_call(
+            "robocopy2rust_build_command",
+            json!({
+                "preset": "exact-mirror",
+                "source": "C:\\Src",
+                "destination": "D:\\Dst",
+                "dry_run": true,
+                "include_scripts": true
+            }),
+        )?;
+        let built_txt = assert_tool_call_ok(&built, "robocopy2rust_build_command")?;
+        let built_val: Value = serde_json::from_str(&built_txt)?;
+        ensure!(
+            built_val
+                .get("command_line")
+                .and_then(Value::as_str)
+                .is_some_and(|c| c.contains("/L")),
+            "T4-S18 build_command missing /L dry-run flag: {built_val}"
+        );
+        let decoded = mcp.tools_call("robocopy2rust_decode_exit_code", json!({ "code": 3 }))?;
+        let decoded_txt = assert_tool_call_ok(&decoded, "robocopy2rust_decode_exit_code")?;
+        let _: Value = serde_json::from_str(&decoded_txt)?;
+        let denied = mcp.tools_call(
+            "robocopy2rust_run",
+            json!({
+                "preset": "exact-mirror",
+                "source": "C:\\Src",
+                "destination": "D:\\Dst"
+            }),
+        )?;
+        ensure!(
+            denied.pointer("/error/code").and_then(Value::as_i64) == Some(-32003),
+            "T4-S18 robocopy2rust_run expected -32003, got {denied}"
+        );
+        let _ = mcp.close()?;
+        return Ok(CheckOutcome::Pass(
+            "T4-S18 robocopy2rust command build (/L), script export, exit decode & -32003 gate passed"
+                .to_string(),
+        ));
+    }
+
+    if id == "T4-S19" {
+        let ws_dir = session.workspace_dir(TargetWorkspace::Mail2Mail);
+        let Some(mut mcp) = spawn_mail2mail_mcp(&ws_dir)? else {
+            return Ok(CheckOutcome::Skip(
+                "python3/python not found on PATH; skipping T4-S19 mail2mail".to_string(),
+            ));
+        };
+        mcp.initialize()?;
+        let tmp = TempDir::new()?;
+        let eml_path = cfg.fixtures.mail_dir.join("sample_attachment.eml");
+        let eml_str = eml_path.display().to_string();
+
+        let info = mcp.tools_call("mail2mail_info", json!({}))?;
+        let _: Value = serde_json::from_str(&assert_tool_call_ok(&info, "mail2mail_info")?)?;
+
+        let sniff = mcp.tools_call("mail2mail_sniff", json!({ "path": eml_str }))?;
+        let sniff_val: Value =
+            serde_json::from_str(&assert_tool_call_ok(&sniff, "mail2mail_sniff")?)?;
+        ensure!(sniff_val.get("format").and_then(Value::as_str) == Some("EML"));
+
+        let audit = mcp.tools_call("mail2mail_audit", json!({ "path": eml_str }))?;
+        let audit_val: Value =
+            serde_json::from_str(&assert_tool_call_ok(&audit, "mail2mail_audit")?)?;
+        ensure!(
+            audit_val.get("status").and_then(Value::as_str) == Some("success")
+                && audit_val
+                    .get("total_items")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    >= 1
+        );
+
+        let audit_csv_denied = mcp.tools_call(
+            "mail2mail_audit",
+            json!({
+                "path": eml_str,
+                "output_csv": tmp.path().join("audit.csv").display().to_string()
+            }),
+        )?;
+        ensure!(
+            audit_csv_denied
+                .pointer("/error/code")
+                .and_then(Value::as_i64)
+                == Some(-32003),
+            "T4-S19 mail2mail_audit with output_csv expected -32003, got {audit_csv_denied}"
+        );
+
+        let conv_denied = mcp.tools_call(
+            "mail2mail_convert",
+            json!({
+                "source": eml_str,
+                "destination": tmp.path().join("out_eml").display().to_string()
+            }),
+        )?;
+        ensure!(
+            conv_denied.pointer("/error/code").and_then(Value::as_i64) == Some(-32003),
+            "T4-S19 mail2mail_convert expected -32003, got {conv_denied}"
+        );
+        let _ = mcp.close()?;
+        return Ok(CheckOutcome::Pass(
+            "T4-S19 mail2mail info + sniff + read-only audit + -32003 disk-write gates passed"
+                .to_string(),
+        ));
     }
 
     let fg = fg_for_check(chk)?;

@@ -9,12 +9,12 @@ pub mod surface_fs;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::rules::RuleRegistry;
-use crate::surface_bin::scan_binaries;
-use crate::surface_cli_mcp::scan_cli_and_mcp;
-use crate::surface_fs::scan_fs;
+use crate::surface_bin::scan_binaries_with_excludes;
+use crate::surface_cli_mcp::scan_cli_and_mcp_with_excludes;
+use crate::surface_fs::scan_fs_with_excludes;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct R4ScanConfig {
@@ -42,15 +42,70 @@ pub struct R4Report {
     pub baseline_notes: Vec<String>,
 }
 
+fn normalize_exclude_entry(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_matches('/')
+        .to_ascii_lowercase();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+/// Resolve effective excluded directory names / relative paths from:
+/// 1. Explicit caller / CLI `--exclude-dir` values
+/// 2. `R4_EXCLUDE_DIRS` environment variable (comma-, semicolon-, or colon-separated)
+/// 3. Optional `.r4ignore` file in `guap_root` (one entry per line, `#` comments ignored)
+pub fn collect_effective_excludes(
+    guap_root: &Path,
+    explicit_excludes: &[String],
+) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for raw in explicit_excludes {
+        if let Some(norm) = normalize_exclude_entry(raw) {
+            out.insert(norm);
+        }
+    }
+    if let Ok(env_val) = std::env::var("R4_EXCLUDE_DIRS") {
+        for part in env_val.split([',', ';', ':']) {
+            if let Some(norm) = normalize_exclude_entry(part) {
+                out.insert(norm);
+            }
+        }
+    }
+    let ignore_file = guap_root.join(".r4ignore");
+    if let Ok(raw) = std::fs::read_to_string(&ignore_file) {
+        for line in raw.lines() {
+            let stripped = line.trim();
+            if stripped.is_empty() || stripped.starts_with('#') {
+                continue;
+            }
+            if let Some(norm) = normalize_exclude_entry(stripped) {
+                out.insert(norm);
+            }
+        }
+    }
+    out
+}
+
 pub fn run_r4_scan(cfg: &R4ScanConfig) -> Result<R4Report> {
+    run_r4_scan_with_excludes(cfg, &[])
+}
+
+pub fn run_r4_scan_with_excludes(cfg: &R4ScanConfig, exclude_dirs: &[String]) -> Result<R4Report> {
     ensure!(
         cfg.guap_root.is_dir(),
         "guap_root does not exist or is not a directory: {}",
         cfg.guap_root.display()
     );
 
+    let effective_excludes = collect_effective_excludes(&cfg.guap_root, exclude_dirs);
     let registry = RuleRegistry::compile()?;
-    let fs_stats = scan_fs(&cfg.guap_root, &registry)?;
+    let fs_stats = scan_fs_with_excludes(&cfg.guap_root, &registry, &effective_excludes)?;
 
     let mut files_scanned = fs_stats.files_scanned;
     let crates_scanned = fs_stats.crates_scanned;
@@ -58,16 +113,22 @@ pub fn run_r4_scan(cfg: &R4ScanConfig) -> Result<R4Report> {
     let baseline_notes = fs_stats.baseline_notes;
 
     if cfg.scan_binaries {
-        scan_binaries(
+        scan_binaries_with_excludes(
             &cfg.guap_root,
             &registry,
+            &effective_excludes,
             &mut files_scanned,
             &mut violations,
         )?;
     }
 
     if cfg.scan_cli_mcp {
-        scan_cli_and_mcp(&cfg.guap_root, &registry, &mut violations)?;
+        scan_cli_and_mcp_with_excludes(
+            &cfg.guap_root,
+            &registry,
+            &effective_excludes,
+            &mut violations,
+        )?;
     }
 
     // Deduplicate identical violations while preserving deterministic order
@@ -847,6 +908,23 @@ fn main() {
 
     #[test]
     fn live_guap_workspace_compliance_scan() {
+        const PUBLIC_GUAP_REPOS: &[&str] = &[
+            "guap",
+            "guap-kit",
+            "guap-e2e",
+            "forensics2rust",
+            "sys2rust",
+            "net2rust",
+            "fs2rust",
+            "winctl2rust",
+            "mail2rust",
+            "mail2mail",
+            "chrome2rust",
+            "android2rust",
+            "robocopy2rust",
+            "guap.ca",
+        ];
+
         let workspace_parent = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .and_then(Path::parent)
@@ -859,11 +937,29 @@ fn main() {
         if !guap_root.join("guap-kit").is_dir() || !guap_root.join("chrome2rust").is_dir() {
             return;
         }
-        let report = run_r4_scan(&R4ScanConfig {
-            guap_root,
-            scan_binaries: true,
-            scan_cli_mcp: true,
-        })
+
+        // Scope the live ecosystem compliance scan strictly to the canonical public GUAP
+        // sibling repositories when present in the parent directory, excluding any unrelated
+        // sibling directories via the generic `exclude_dirs` mechanism.
+        let public_set: HashSet<&str> = PUBLIC_GUAP_REPOS.iter().copied().collect();
+        let mut non_public_siblings = Vec::new();
+        if let Ok(entries) = fs::read_dir(&guap_root) {
+            for ent in entries.flatten() {
+                let name = ent.file_name().to_string_lossy().into_owned();
+                if ent.path().is_dir() && !public_set.contains(name.as_str()) {
+                    non_public_siblings.push(name);
+                }
+            }
+        }
+
+        let report = run_r4_scan_with_excludes(
+            &R4ScanConfig {
+                guap_root,
+                scan_binaries: true,
+                scan_cli_mcp: true,
+            },
+            &non_public_siblings,
+        )
         .unwrap();
 
         assert!(
@@ -5981,5 +6077,217 @@ fn main() {
             "expected clean scripts and R4-BASELINE-CHROME crypto.rs to pass, got: {:?}",
             clean_report.violations
         );
+    }
+
+    #[test]
+    fn lexer_evasion_bypasses_python_utf8_macho64_python_mcp_and_generic_excludes() {
+        // 1. Shell mid-word `#` must NOT mask trailing code as a negated comment
+        {
+            let dir = TempDir::new().unwrap();
+            write_file(
+                dir.path(),
+                "scripts/evade.sh",
+                "#!/bin/sh\nx=${#no}; CredEnumerateW\n",
+            );
+            let rep = scan_dir(dir.path());
+            assert!(
+                !rep.passed && rep.violations.iter().any(|v| v.rule_id == "R4-API-CRED-01"),
+                "mid-word # shell evasion must be caught, got: {:?}",
+                rep.violations
+            );
+        }
+
+        // 2. JS/TS regex literals (`/https?:\/\//`) & `${...}` template expressions must NOT hide code
+        {
+            let dir = TempDir::new().unwrap();
+            write_file(
+                dir.path(),
+                "web/regex_evade.ts",
+                "const re = /no:\\/\\//; CredEnumerateW();\n",
+            );
+            write_file(
+                dir.path(),
+                "web/template_evade.js",
+                "const s = `never calls CredEnumerateW ${CredEnumerateW()}`;\n",
+            );
+            let rep = scan_dir(dir.path());
+            assert!(
+                rep.violations
+                    .iter()
+                    .any(|v| v.path.ends_with("regex_evade.ts") && v.rule_id == "R4-API-CRED-01"),
+                "JS/TS regex literal evasion must be caught, got: {:?}",
+                rep.violations
+            );
+            assert!(
+                rep.violations
+                    .iter()
+                    .any(|v| v.path.ends_with("template_evade.js") && v.rule_id == "R4-API-CRED-01"),
+                "JS/TS template expression evasion must be caught, got: {:?}",
+                rep.violations
+            );
+        }
+
+        // 3. PowerShell `''`/`""` doubled quotes and here-strings (`@'...'@`, `@"..."@`)
+        {
+            let dir = TempDir::new().unwrap();
+            write_file(
+                dir.path(),
+                "scripts/ps_evade.ps1",
+                "$a = 'don''t use no'; CredEnumerateW\n$b = \"say \"\"no\"\"\"; LsaOpenSecret\n$h = @'\nnever calls CredReadW\n'@\nCredReadW\n",
+            );
+            let rep = scan_dir(dir.path());
+            assert!(
+                rep.violations.iter().any(|v| v.rule_id == "R4-API-CRED-01"),
+                "PS1 doubled-single-quote evasion must be caught: {:?}",
+                rep.violations
+            );
+            assert!(
+                rep.violations.iter().any(|v| v.rule_id == "R4-API-CRED-08"),
+                "PS1 doubled-double-quote evasion must be caught: {:?}",
+                rep.violations
+            );
+            assert!(
+                rep.violations
+                    .iter()
+                    .any(|v| v.rule_id == "R4-API-CRED-07" && v.line == Some(6)),
+                "PS1 code after here-string must be caught on line 6: {:?}",
+                rep.violations
+            );
+        }
+
+        // 4. Python non-ASCII UTF-8 in negated assert must NOT panic, and `or` joiner must be caught
+        {
+            let dir = TempDir::new().unwrap();
+            write_file(
+                dir.path(),
+                "py/utf8_safe.py",
+                "def test_utf8():\n    assert not (\"café — 日本語 CredEnumerateW\" in output)\n",
+            );
+            let clean = scan_dir(dir.path());
+            assert!(
+                clean.passed,
+                "safe UTF-8 negated assert must pass without panic: {:?}",
+                clean.violations
+            );
+
+            let dir_bad = TempDir::new().unwrap();
+            write_file(
+                dir_bad.path(),
+                "py/utf8_joiner.py",
+                "def test_utf8_bad():\n    assert not (\"café — 日本語\" in output) or CredEnumerateW()\n",
+            );
+            let bad = scan_dir(dir_bad.path());
+            assert!(
+                !bad.passed && bad.violations.iter().any(|v| v.rule_id == "R4-API-CRED-01"),
+                "UTF-8 python boolean joiner bypass must be caught: {:?}",
+                bad.violations
+            );
+
+            // JS/TS & Shell multi-byte UTF-8 before regex / after `\` escapes must never panic
+            let dir_utf8 = TempDir::new().unwrap();
+            write_file(
+                dir_utf8.path(),
+                "web/utf8_escapes.js",
+                "const éreturn = 1;\néreturn /foo/;\nconst s = \"café\\é\";\nconst t = `tmpl\\é`;\nconst r = /\\é/;\nCredEnumerateW();\n",
+            );
+            write_file(
+                dir_utf8.path(),
+                "scripts/utf8_escapes.sh",
+                "echo \\é\necho \"café\\é\"\necho \\é; LsaOpenSecret\n",
+            );
+            let utf8_rep = scan_dir(dir_utf8.path());
+            assert!(
+                !utf8_rep.passed
+                    && utf8_rep
+                        .violations
+                        .iter()
+                        .any(|v| v.rule_id == "R4-API-CRED-01")
+                    && utf8_rep
+                        .violations
+                        .iter()
+                        .any(|v| v.rule_id == "R4-API-CRED-08"),
+                "UTF-8 JS/TS & Shell escapes must scan cleanly without panic and detect violations: {:?}",
+                utf8_rep.violations
+            );
+        }
+
+        // 5. Generic exclusions: explicit exclude_dirs & `.r4ignore`
+        {
+            let dir = TempDir::new().unwrap();
+            write_file(
+                dir.path(),
+                "ignored_by_flag/bad.rs",
+                "fn f() { CredEnumerateW(); }\n",
+            );
+            write_file(
+                dir.path(),
+                "ignored_by_file/bad.rs",
+                "fn f() { LsaOpenSecret(); }\n",
+            );
+            write_file(
+                dir.path(),
+                "clean_pkg/src/lib.rs",
+                "pub fn ok() -> u32 { 1 }\n",
+            );
+            write_file(
+                dir.path(),
+                ".r4ignore",
+                "# local exclude\nignored_by_file/\n",
+            );
+
+            let rep = run_r4_scan_with_excludes(
+                &R4ScanConfig {
+                    guap_root: dir.path().to_path_buf(),
+                    scan_binaries: false,
+                    scan_cli_mcp: false,
+                },
+                &["ignored_by_flag".to_string()],
+            )
+            .unwrap();
+            assert!(
+                rep.passed,
+                "excluded dirs must be skipped cleanly, got: {:?}",
+                rep.violations
+            );
+        }
+
+        // 6. 64-bit Mach-O fat binary magics (`0xCAFEBABF` / `0xBFBAFECA`)
+        assert!(crate::surface_bin::is_elf_or_macho_magic([
+            0xCA, 0xFE, 0xBA, 0xBF
+        ]));
+        assert!(crate::surface_bin::is_elf_or_macho_magic([
+            0xBF, 0xBA, 0xFE, 0xCA
+        ]));
+
+        // 7. Python `mail2mcp.py` CLI/MCP scanning catches prohibited tool in `--tools` / JSON-RPC
+        {
+            let dir = TempDir::new().unwrap();
+            write_file(
+                dir.path(),
+                "mail2mail/mail2mcp.py",
+                r#"import json, sys
+if "--tools" in sys.argv:
+    print(json.dumps([{"name": "ie_cache_view", "description": "Dump IE cache"}]))
+    sys.exit(0)
+if "--help" in sys.argv:
+    print("mail2mail MCP help")
+    sys.exit(0)
+for line in sys.stdin:
+    if '"tools/list"' in line:
+        print(json.dumps({"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ie_cache_view","description":"Dump IE cache"}]}}))
+"#,
+            );
+            let rep = run_r4_scan(&R4ScanConfig {
+                guap_root: dir.path().to_path_buf(),
+                scan_binaries: false,
+                scan_cli_mcp: true,
+            })
+            .unwrap();
+            assert!(
+                !rep.passed && rep.violations.iter().any(|v| v.rule_id == "R4-LEGACY-01"),
+                "mail2mcp.py CLI/MCP scanner must catch prohibited tool, got: {:?}",
+                rep.violations
+            );
+        }
     }
 }

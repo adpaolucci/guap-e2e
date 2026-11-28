@@ -12,9 +12,9 @@ fn test_catalog_counts_and_floor() {
         "coverage floor is 356, got {}",
         checks.len()
     );
-    assert_eq!(checks.len(), 360);
-    assert_eq!(feature_groups().len(), 31);
-    assert_eq!(all_items().len(), 227);
+    assert_eq!(checks.len(), 396);
+    assert_eq!(feature_groups().len(), 34);
+    assert_eq!(all_items().len(), 236);
 }
 
 #[test]
@@ -25,10 +25,10 @@ fn test_catalog_tier_distribution_and_workspace_coverage() {
     let t3 = checks.iter().filter(|c| c.tier == Tier::Tier3).count();
     let t4 = checks.iter().filter(|c| c.tier == Tier::Tier4).count();
 
-    assert_eq!(t1, 155);
-    assert_eq!(t2, 155);
-    assert_eq!(t3, 34);
-    assert_eq!(t4, 16);
+    assert_eq!(t1, 170);
+    assert_eq!(t2, 170);
+    assert_eq!(t3, 37);
+    assert_eq!(t4, 19);
 
     let workspaces: BTreeSet<TargetWorkspace> =
         checks.iter().map(|c| c.primary_workspace).collect();

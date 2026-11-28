@@ -3309,6 +3309,141 @@ static FG31_ITEMS: &[ItemSpec] = &[item!(
     true
 )];
 
+static FG32_ITEMS: &[ItemSpec] = &[
+    item!(
+        "guap status",
+        "FG-32",
+        TargetWorkspace::Guap,
+        &["status"],
+        "guap_host_summary",
+        FixtureKind::SysFs,
+        "sample_data.csv",
+        None,
+        false,
+        CliInputStyle::OfflineNoFile,
+        McpArgsKind::EmptyObject,
+        true
+    ),
+    item!(
+        "guap runbook",
+        "FG-32",
+        TargetWorkspace::Guap,
+        &["runbook", "list"],
+        "guap_run_runbook",
+        FixtureKind::SysFs,
+        "sample_data.csv",
+        None,
+        false,
+        CliInputStyle::OfflineNoFile,
+        McpArgsKind::EmptyObject,
+        true
+    ),
+    item!(
+        "guap bundle custody",
+        "FG-32",
+        TargetWorkspace::Guap,
+        &["custody", "verify"],
+        "guap_stage_fix",
+        FixtureKind::SysFs,
+        "sample_data.csv",
+        None,
+        false,
+        CliInputStyle::OfflineNoFile,
+        McpArgsKind::EmptyObject,
+        true
+    ),
+];
+
+static FG33_ITEMS: &[ItemSpec] = &[
+    item!(
+        "robocopy2rust environment",
+        "FG-33",
+        TargetWorkspace::Robocopy2Rust,
+        &["mcp"],
+        "robocopy2rust_environment",
+        FixtureKind::SysFs,
+        "sample_data.csv",
+        None,
+        false,
+        CliInputStyle::OfflineNoFile,
+        McpArgsKind::EmptyObject,
+        true
+    ),
+    item!(
+        "robocopy2rust presets",
+        "FG-33",
+        TargetWorkspace::Robocopy2Rust,
+        &["mcp"],
+        "robocopy2rust_presets",
+        FixtureKind::SysFs,
+        "sample_data.csv",
+        None,
+        false,
+        CliInputStyle::OfflineNoFile,
+        McpArgsKind::EmptyObject,
+        true
+    ),
+    item!(
+        "robocopy2rust build command",
+        "FG-33",
+        TargetWorkspace::Robocopy2Rust,
+        &["mcp"],
+        "robocopy2rust_build_command",
+        FixtureKind::SysFs,
+        "sample_data.csv",
+        None,
+        false,
+        CliInputStyle::OfflineNoFile,
+        McpArgsKind::EmptyObject,
+        true
+    ),
+];
+
+static FG34_ITEMS: &[ItemSpec] = &[
+    item!(
+        "mail2mail info",
+        "FG-34",
+        TargetWorkspace::Mail2Mail,
+        &[],
+        "mail2mail_info",
+        FixtureKind::Mail,
+        "sample_attachment.eml",
+        None,
+        false,
+        CliInputStyle::Positional,
+        McpArgsKind::EmptyObject,
+        true
+    ),
+    item!(
+        "mail2mail sniff",
+        "FG-34",
+        TargetWorkspace::Mail2Mail,
+        &[],
+        "mail2mail_sniff",
+        FixtureKind::Mail,
+        "sample_attachment.eml",
+        None,
+        false,
+        CliInputStyle::Positional,
+        McpArgsKind::Path,
+        true
+    ),
+    item!(
+        "mail2mail audit",
+        "FG-34",
+        TargetWorkspace::Mail2Mail,
+        &[],
+        "mail2mail_audit",
+        FixtureKind::Mail,
+        "sample_attachment.eml",
+        None,
+        false,
+        CliInputStyle::Positional,
+        McpArgsKind::Path,
+        true
+    ),
+];
+
 pub static FEATURE_GROUPS: &[FeatureGroupDef] = &[
     FeatureGroupDef {
         id: "FG-01",
@@ -3773,6 +3908,45 @@ pub static FEATURE_GROUPS: &[FeatureGroupDef] = &[
         cli_live: CliLiveStyle::LiveFlag,
         mutating_action: None,
     },
+    FeatureGroupDef {
+        id: "FG-32",
+        name: "guap flagship appliance",
+        workspace: TargetWorkspace::Guap,
+        domain_crate: "guap-router",
+        cli_group: "guap",
+        fixture_kind: FixtureKind::SysFs,
+        items: FG32_ITEMS,
+        mutating_tool_hint: Some("guap_stage_fix"),
+        cli_export: CliExportStyle::Standard,
+        cli_live: CliLiveStyle::OmitOffline,
+        mutating_action: None,
+    },
+    FeatureGroupDef {
+        id: "FG-33",
+        name: "robocopy2rust backup suite",
+        workspace: TargetWorkspace::Robocopy2Rust,
+        domain_crate: "robocopy2rust-core",
+        cli_group: "robocopy2rust",
+        fixture_kind: FixtureKind::SysFs,
+        items: FG33_ITEMS,
+        mutating_tool_hint: Some("robocopy2rust_run"),
+        cli_export: CliExportStyle::Standard,
+        cli_live: CliLiveStyle::OmitOffline,
+        mutating_action: None,
+    },
+    FeatureGroupDef {
+        id: "FG-34",
+        name: "mail2mail python migration suite",
+        workspace: TargetWorkspace::Mail2Mail,
+        domain_crate: "mail2mail",
+        cli_group: "mail2mail",
+        fixture_kind: FixtureKind::Mail,
+        items: FG34_ITEMS,
+        mutating_tool_hint: Some("mail2mail_convert"),
+        cli_export: CliExportStyle::Mail,
+        cli_live: CliLiveStyle::MailLive,
+        mutating_action: None,
+    },
 ];
 static WS_ALL: &[TargetWorkspace] = &[];
 static WS_GUAP_KIT: &[TargetWorkspace] = &[TargetWorkspace::GuapKit];
@@ -3815,7 +3989,7 @@ fn leak_str(s: String) -> &'static str {
 }
 
 static CATALOG_CHECKS: LazyLock<Vec<CatalogCheckDef>> = LazyLock::new(|| {
-    let mut checks = Vec::with_capacity(360);
+    let mut checks = Vec::with_capacity(396);
 
     for fg in FEATURE_GROUPS {
         let req = required_for_workspace(fg.workspace);
@@ -3905,7 +4079,7 @@ static CATALOG_CHECKS: LazyLock<Vec<CatalogCheckDef>> = LazyLock::new(|| {
                     ),
                     (
                         "02",
-                        "catalog completeness (360 checks, 31 groups, 227 items)",
+                        "catalog completeness (396 checks, 34 groups, 236 items)",
                         CheckKind::E2eCatalogCompleteness,
                     ),
                     (
@@ -3973,6 +4147,86 @@ static CATALOG_CHECKS: LazyLock<Vec<CatalogCheckDef>> = LazyLock::new(|| {
                         required_workspaces: WS_ALL,
                         summary,
                         kind: CheckKind::E2eNegativeSelfCheck(tag),
+                    });
+                }
+            }
+            "FG-32" | "FG-33" | "FG-34" => {
+                let t1_defs = [
+                    (
+                        "01",
+                        "workspace manifest, metadata.json & build baseline",
+                        CheckKind::EcosystemManifestCheck,
+                    ),
+                    (
+                        "02",
+                        "CLI --help surface discovery",
+                        CheckKind::EcosystemHelpCheck,
+                    ),
+                    (
+                        "03",
+                        "MCP --tools schema & annotation contract",
+                        CheckKind::EcosystemMcpToolsCheck,
+                    ),
+                    (
+                        "04",
+                        "MCP JSON-RPC 2024-11-05 initialize/tools/list/call",
+                        CheckKind::EcosystemMcpReadOnlyCheck,
+                    ),
+                    (
+                        "05",
+                        "deterministic offline functional check",
+                        CheckKind::EcosystemOfflineFunctionalCheck,
+                    ),
+                ];
+                for (suffix, summary, kind) in t1_defs {
+                    checks.push(CatalogCheckDef {
+                        id: leak_str(format!("T1-{}-{suffix}", fg.id)),
+                        tier: Tier::Tier1,
+                        feature_group_id: fg.id,
+                        feature_group_name: fg.name,
+                        primary_workspace: fg.workspace,
+                        required_workspaces: req,
+                        summary: leak_str(format!("{} {}", fg.name, summary)),
+                        kind,
+                    });
+                }
+                let t2_defs = [
+                    (
+                        "01",
+                        "missing input/target path error without panic",
+                        "missing_target",
+                    ),
+                    (
+                        "02",
+                        "invalid CLI flag / unsupported method error without panic",
+                        "invalid_flag",
+                    ),
+                    (
+                        "03",
+                        "malformed JSON-RPC parse error (-32700)",
+                        "malformed_jsonrpc",
+                    ),
+                    (
+                        "04",
+                        "unknown MCP tool (-32601) & bad argument type (-32602)",
+                        "unknown_tool_and_bad_args",
+                    ),
+                    (
+                        "05",
+                        "ReadOnlyOnly mutating safety refusal (-32003)",
+                        "mutating_policy_gate",
+                    ),
+                ];
+                for (suffix, summary, tag) in t2_defs {
+                    checks.push(CatalogCheckDef {
+                        id: leak_str(format!("T2-{}-{suffix}", fg.id)),
+                        tier: Tier::Tier2,
+                        feature_group_id: fg.id,
+                        feature_group_name: fg.name,
+                        primary_workspace: fg.workspace,
+                        required_workspaces: req,
+                        summary: leak_str(format!("{} {}", fg.name, summary)),
+                        kind: CheckKind::EcosystemBoundary(tag),
                     });
                 }
             }
@@ -4340,6 +4594,30 @@ static CATALOG_CHECKS: LazyLock<Vec<CatalogCheckDef>> = LazyLock::new(|| {
             WS_FS,
             "CSV/TableTextCompare/GuapQuery/EXIF + neutralized CSV export",
         ),
+        (
+            "T3-35",
+            "FG-32",
+            "guap flagship appliance",
+            TargetWorkspace::Guap,
+            WS_GUAP,
+            "guap CSV formula neutralization + guap_stage_fix dry-run approval card staging",
+        ),
+        (
+            "T3-36",
+            "FG-33",
+            "robocopy2rust backup suite",
+            TargetWorkspace::Robocopy2Rust,
+            WS_ROBOCOPY,
+            "robocopy2rust /L dry-run command builder + -32003 policy gate on run & profiles",
+        ),
+        (
+            "T3-37",
+            "FG-34",
+            "mail2mail python migration suite",
+            TargetWorkspace::Mail2Mail,
+            WS_MAIL2MAIL,
+            "mail2mail offline EML sniff + -32003 policy gate on convert & split",
+        ),
     ];
     for &(id, fg_id, fg_name, ws, req, summary) in t3_specs {
         checks.push(CatalogCheckDef {
@@ -4483,6 +4761,30 @@ static CATALOG_CHECKS: LazyLock<Vec<CatalogCheckDef>> = LazyLock::new(|| {
             WS_GUAP_KIT,
             "S16: Full-workspace guap-kit GUI/MCP host & E2E self-audit",
         ),
+        (
+            "T4-S17",
+            "FG-32",
+            "guap flagship appliance",
+            TargetWorkspace::Guap,
+            WS_GUAP,
+            "S17: Flagship offline runbook + custody verify + Merkle-verified portable bundle round-trip",
+        ),
+        (
+            "T4-S18",
+            "FG-33",
+            "robocopy2rust backup suite",
+            TargetWorkspace::Robocopy2Rust,
+            WS_ROBOCOPY,
+            "S18: End-to-end Robocopy command build, /L dry-run guardrail, exit decode & -32003 gate",
+        ),
+        (
+            "T4-S19",
+            "FG-34",
+            "mail2mail python migration suite",
+            TargetWorkspace::Mail2Mail,
+            WS_MAIL2MAIL,
+            "S19: End-to-end offline mailbox sniff, read-only audit & -32003 conversion gate",
+        ),
     ];
     for &(id, fg_id, fg_name, ws, req, summary) in t4_specs {
         checks.push(CatalogCheckDef {
@@ -4522,8 +4824,8 @@ pub fn all_items() -> Vec<&'static ItemSpec> {
 pub fn validate_catalog_invariants() -> anyhow::Result<()> {
     let groups = feature_groups();
     ensure!(
-        groups.len() == 31,
-        "expected 31 feature groups, got {}",
+        groups.len() == 34,
+        "expected 34 feature groups, got {}",
         groups.len()
     );
 
@@ -4552,8 +4854,8 @@ pub fn validate_catalog_invariants() -> anyhow::Result<()> {
         }
     }
     ensure!(
-        item_names.len() == 227,
-        "expected 227 unique items, got {}",
+        item_names.len() == 236,
+        "expected 236 unique items, got {}",
         item_names.len()
     );
 
@@ -4564,8 +4866,8 @@ pub fn validate_catalog_invariants() -> anyhow::Result<()> {
         checks.len()
     );
     ensure!(
-        checks.len() == 360,
-        "expected 360 checks, got {}",
+        checks.len() == 396,
+        "expected 396 checks, got {}",
         checks.len()
     );
 
@@ -4583,10 +4885,10 @@ pub fn validate_catalog_invariants() -> anyhow::Result<()> {
             Tier::Tier4 => t4 += 1,
         }
     }
-    ensure!(t1 == 155, "expected 155 Tier 1 checks, got {t1}");
-    ensure!(t2 == 155, "expected 155 Tier 2 checks, got {t2}");
-    ensure!(t3 == 34, "expected 34 Tier 3 checks, got {t3}");
-    ensure!(t4 == 16, "expected 16 Tier 4 checks, got {t4}");
+    ensure!(t1 == 170, "expected 170 Tier 1 checks, got {t1}");
+    ensure!(t2 == 170, "expected 170 Tier 2 checks, got {t2}");
+    ensure!(t3 == 37, "expected 37 Tier 3 checks, got {t3}");
+    ensure!(t4 == 19, "expected 19 Tier 4 checks, got {t4}");
 
     Ok(())
 }

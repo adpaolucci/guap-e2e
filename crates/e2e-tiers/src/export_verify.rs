@@ -17,6 +17,8 @@ pub struct CustodyLeafView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustodyManifestView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custody_version: Option<u32>,
     pub generated_at: String,
     pub tool_id: String,
     pub tool_version: String,
@@ -241,6 +243,11 @@ pub fn verify_custody_manifest(
             "metadata_merkle_root_sha256 mismatch: manifest={} expected={}",
             declared_meta_root,
             expected_meta
+        );
+    } else if manifest.custody_version.is_some_and(|v| v >= 2) {
+        bail!(
+            "custody_version={} manifest is missing required metadata_merkle_root_sha256",
+            manifest.custody_version.unwrap_or(2)
         );
     }
 
@@ -579,6 +586,7 @@ pub fn build_sample_custody_manifest(
     let sha512_leaves: Vec<String> = leaves.iter().map(|l| l.sha512.clone()).collect();
 
     let manifest = CustodyManifestView {
+        custody_version: Some(2),
         generated_at: "2026-11-22T14:30:00Z".to_string(),
         tool_id: tool_id.to_string(),
         tool_version: tool_version.to_string(),
@@ -636,12 +644,18 @@ mod tests {
         let bad_bytes = serde_json::to_vec(&bad).unwrap();
         assert!(verify_custody_manifest(&bad_bytes, false).is_err());
 
-        // Legacy manifest without metadata_merkle_root_sha256 -> still accepted
-        let mut legacy: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        legacy
+        // v2 manifest with stripped metadata_merkle_root_sha256 -> must fail (downgrade attack)
+        let mut v2_stripped: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        v2_stripped
             .as_object_mut()
             .unwrap()
             .remove("metadata_merkle_root_sha256");
+        let v2_stripped_bytes = serde_json::to_vec(&v2_stripped).unwrap();
+        assert!(verify_custody_manifest(&v2_stripped_bytes, false).is_err());
+
+        // Legacy v1 manifest without custody_version or metadata_merkle_root_sha256 -> still accepted
+        let mut legacy = v2_stripped;
+        legacy.as_object_mut().unwrap().remove("custody_version");
         let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
         assert!(verify_custody_manifest(&legacy_bytes, false).is_ok());
     }

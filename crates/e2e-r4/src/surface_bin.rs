@@ -9,7 +9,7 @@ use walkdir::{DirEntry, WalkDir};
 
 use crate::R4Violation;
 use crate::rules::{RuleKind, RuleRegistry};
-use crate::surface_fs::is_skipped_dir_name;
+use crate::surface_fs::is_excluded_dir;
 
 const CHUNK_SIZE: usize = 4 * 1024 * 1024;
 const OVERLAP_SIZE: usize = 4096;
@@ -26,7 +26,14 @@ pub(crate) fn is_elf_or_macho_magic(magic: [u8; 4]) -> bool {
     magic == *b"\x7fELF"
         || matches!(
             u32::from_be_bytes(magic),
-            0xfeed_face | 0xcefa_edfe | 0xfeed_facf | 0xcffa_edfe | 0xcafe_babe | 0xbeba_feca
+            0xfeed_face
+                | 0xcefa_edfe
+                | 0xfeed_facf
+                | 0xcffa_edfe
+                | 0xcafe_babe
+                | 0xbeba_feca
+                | 0xcafe_babf
+                | 0xbfba_feca
         )
 }
 
@@ -68,12 +75,19 @@ fn is_build_script_intermediate(file_name_lower: &str) -> bool {
 }
 
 pub fn discover_binaries(guap_root: &Path) -> Result<Vec<PathBuf>> {
+    discover_binaries_with_excludes(guap_root, &HashSet::new())
+}
+
+pub fn discover_binaries_with_excludes(
+    guap_root: &Path,
+    extra_excludes: &HashSet<String>,
+) -> Result<Vec<PathBuf>> {
     let mut binaries = Vec::new();
 
     for entry in WalkDir::new(guap_root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| should_visit_binary_tree(guap_root, e))
+        .filter_entry(|e| should_visit_binary_tree(guap_root, e, extra_excludes))
     {
         let entry =
             entry.with_context(|| format!("walking binaries in {}", guap_root.display()))?;
@@ -107,7 +121,11 @@ pub fn discover_binaries(guap_root: &Path) -> Result<Vec<PathBuf>> {
     Ok(binaries)
 }
 
-fn should_visit_binary_tree(guap_root: &Path, entry: &DirEntry) -> bool {
+fn should_visit_binary_tree(
+    guap_root: &Path,
+    entry: &DirEntry,
+    extra_excludes: &HashSet<String>,
+) -> bool {
     if entry.depth() == 0 {
         return true;
     }
@@ -119,7 +137,7 @@ fn should_visit_binary_tree(guap_root: &Path, entry: &DirEntry) -> bool {
     if name.eq_ignore_ascii_case("target") {
         return true;
     }
-    if is_skipped_dir_name(&name) {
+    if is_excluded_dir(guap_root, entry.path(), &name, extra_excludes) {
         return false;
     }
 
@@ -219,7 +237,23 @@ pub fn scan_binaries(
     files_scanned: &mut usize,
     violations: &mut Vec<R4Violation>,
 ) -> Result<()> {
-    let binaries = discover_binaries(guap_root)?;
+    scan_binaries_with_excludes(
+        guap_root,
+        registry,
+        &HashSet::new(),
+        files_scanned,
+        violations,
+    )
+}
+
+pub fn scan_binaries_with_excludes(
+    guap_root: &Path,
+    registry: &RuleRegistry,
+    extra_excludes: &HashSet<String>,
+    files_scanned: &mut usize,
+    violations: &mut Vec<R4Violation>,
+) -> Result<()> {
+    let binaries = discover_binaries_with_excludes(guap_root, extra_excludes)?;
     let pk11_re = pk11_regex();
 
     for bin_path in binaries {

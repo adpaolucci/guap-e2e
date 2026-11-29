@@ -231,6 +231,14 @@ fn suspicious_dll_regex() -> &'static Regex {
     })
 }
 
+fn hook_ll_elf_rodata_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?-i)(?:^|[^A-Z0-9_])(?:WH_MOUSE_LL|WH_KEYBOARD_LL)(?:$|[^A-Z0-9_])")
+            .expect("valid hook_ll_elf_rodata regex")
+    })
+}
+
 pub fn scan_binaries(
     guap_root: &Path,
     registry: &RuleRegistry,
@@ -363,6 +371,7 @@ fn scan_single_binary(
     let strict_inj_re = strict_inj_regex();
     let dll_re = dll_regex();
     let suspicious_dll_re = suspicious_dll_regex();
+    let hook_ll_elf_re = hook_ll_elf_rodata_regex();
 
     loop {
         let n = file
@@ -471,7 +480,11 @@ fn scan_single_binary(
                 saw_wpm_exec_inj = true;
             }
         }
-        if is_winctl_bin && !saw_wh_ll && registry.hook_ll_const_regex.is_match(&strings_buf) {
+        if is_winctl_bin
+            && !saw_wh_ll
+            && (registry.hook_ll_const_regex.is_match(&strings_buf)
+                || hook_ll_elf_re.is_match(&strings_buf))
+        {
             saw_wh_ll = true;
         }
 
@@ -2034,6 +2047,11 @@ fn has_unapproved_diag_context(s: &str) -> bool {
     .any(|kw| lower.contains(kw))
 }
 
+fn scrub_r4_header_redaction_block(s: &str) -> String {
+    s.replace("apikeysessionjwtbearersecretpasswdcredential[redacted]", "")
+        .replace("x-xsrf-tokenx-secretx-session-id", "")
+}
+
 fn is_safe_keymaterial_tag_line(lower: &str) -> bool {
     const SAFE_DIAG_EXACT: &[&str] = &[
         "r4 violation: unclosed <keymaterial> opening tag detected in exported bytes",
@@ -2052,6 +2070,7 @@ fn is_safe_keymaterial_tag_line(lower: &str) -> bool {
     ];
     let bytes = lower.as_bytes();
     let mut pos = 0usize;
+    let mut safe_floor = 0usize;
     let mut saw_any_tag_syntax = false;
     let mut saw_safe_diag = false;
 
@@ -2090,6 +2109,7 @@ fn is_safe_keymaterial_tag_line(lower: &str) -> bool {
                     "wifi-profiles",
                     "wifi-hosted",
                     "wifiinfoview",
+                    "decodedcodrawformat_type",
                 ] {
                     t = t.replace(slug, "");
                 }
@@ -2128,7 +2148,51 @@ fn is_safe_keymaterial_tag_line(lower: &str) -> bool {
             }
             saw_safe_diag = true;
             pos = end_pos;
+            safe_floor = end_pos;
             continue;
+        }
+
+        // Merged Linux ELF `.rodata` sanitizer match-needle literals packed right after
+        // `net2rust-report`'s CSV quote diagnostic:
+        // `R4 violation: invalid CSV quote sequence in exported bytes<keymaterial:keymaterial\/\\/`
+        if km_pos > pos
+            && bytes[km_pos - 1] == b'<'
+            && lower[km_pos - 1..].starts_with("<keymaterial:keymaterial")
+        {
+            let before_frag = lower[pos..km_pos - 1].trim();
+            let after_frag = &lower[km_pos - 1 + "<keymaterial:keymaterial".len()..];
+            if (before_frag.is_empty()
+                || before_frag == "r4 violation: invalid csv quote sequence in exported bytes")
+                && (after_frag.is_empty() || after_frag.bytes().all(|b| matches!(b, b'\\' | b'/')))
+            {
+                saw_safe_diag = true;
+                pos = lower.len();
+                safe_floor = pos;
+                continue;
+            }
+        }
+
+        // Merged Linux ELF `.rodata` sanitizer literal `keymaterial` + `</` from
+        // `net2rust-core/src/r4.rs` immediately following a validated redacted `</keyMaterial>`
+        // literal, optionally followed by Rust core's UB precondition message.
+        if saw_any_tag_syntax
+            && km_pos == safe_floor
+            && lower[..km_pos].ends_with("</keymaterial>")
+            && lower[after_km..].starts_with("</")
+        {
+            let after_frag = &lower[after_km + 2..];
+            let is_benign_ub_tail = after_frag.starts_with("unsafe precondition(s) violated: ")
+                && !after_frag.contains("keymaterial")
+                && !has_unapproved_diag_context(after_frag)
+                && (after_frag.contains("ptr::")
+                    || after_frag.contains("slice::")
+                    || after_frag.contains("hint::")
+                    || after_frag.contains("str::"));
+            if after_frag.is_empty() || is_benign_ub_tail {
+                pos = lower.len();
+                safe_floor = pos;
+                continue;
+            }
         }
 
         let mut prefix_start = km_pos;
@@ -2169,7 +2233,9 @@ fn is_safe_keymaterial_tag_line(lower: &str) -> bool {
             } else {
                 6
             };
-            let before_close = lower[..prefix_start - close_prefix_len].trim_end();
+            let close_end = prefix_start - close_prefix_len;
+            let floor = safe_floor.min(close_end);
+            let before_close = lower[floor..close_end].trim_end();
             let matched_redacted_before = [
                 ">[redacted]",
                 "&gt;[redacted]",
@@ -2183,7 +2249,7 @@ fn is_safe_keymaterial_tag_line(lower: &str) -> bool {
             let Some(pre_redacted) = matched_redacted_before else {
                 return false;
             };
-            if has_unapproved_diag_context(pre_redacted)
+            if has_unapproved_diag_context(&scrub_r4_header_redaction_block(pre_redacted))
                 || (!pre_redacted.is_empty() && pre_redacted.trim_end().ends_with(':'))
             {
                 return false;
@@ -2210,10 +2276,14 @@ fn is_safe_keymaterial_tag_line(lower: &str) -> bool {
                 && !tail_trim.starts_with(',')
                 && !tail_trim.starts_with('}')
                 && !tail_trim.starts_with(']')
+                && tail_trim != "[redacted]"
+                && tail_trim != "u0027"
+                && tail_trim != "u0027recursion limit exceeded'"
             {
                 return false;
             }
             pos = consumed_close.max(after_km);
+            safe_floor = pos;
             continue;
         }
 
@@ -2827,4 +2897,192 @@ fn pe_has_non_winsafe_wpm_call_sites(bin_path: &Path) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{R4ScanConfig, run_r4_scan};
+    use std::fs;
+    use tempfile::TempDir;
+
+    fn write_elf(root: &Path, rel: &str, body: &[u8]) {
+        let p = root.join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        let mut bytes = b"\x7fELF\x02\x01\x01\x00".to_vec();
+        bytes.extend_from_slice(body);
+        bytes.push(0);
+        fs::write(&p, &bytes).unwrap();
+    }
+
+    #[test]
+    fn elf_rodata_winctl_wh_ll_concatenation_and_negative_controls() {
+        // Positive: Linux ELF `.rodata` packs Rust `&str` literals without NUL terminators
+        // (`WM_INPUT/WH_MOUSE_LLaudio_wheel_rules` and `WH_KEYBOARD_LLnext_literal`).
+        for (label, payload) in [
+            (
+                "wh_mouse_ll_rodata_merged",
+                b";setwindowshookex&/\0via WM_INPUT/WH_MOUSE_LLaudio_wheel_rules\0".as_slice(),
+            ),
+            (
+                "wh_keyboard_ll_rodata_merged",
+                b"SetWindowsHookExW\0WH_KEYBOARD_LLhotkey_rules\0".as_slice(),
+            ),
+        ] {
+            let dir = TempDir::new().unwrap();
+            write_elf(dir.path(), "winctl2rust/target/debug/winctl2rust", payload);
+            let rep = run_r4_scan(&R4ScanConfig {
+                guap_root: dir.path().to_path_buf(),
+                scan_binaries: true,
+                scan_cli_mcp: false,
+            })
+            .unwrap();
+            assert!(
+                rep.passed,
+                "winctl2rust ELF `{label}` must pass, got {:?}",
+                rep.violations
+            );
+        }
+
+        // Negative: fake uppercase suffix, dangerous hook constants, suspicious DLL, or non-winctl binary must still fail R4-INJ-03.
+        for (label, rel, payload) in [
+            (
+                "wh_mouse_ll_fake_suffix",
+                "winctl2rust/target/debug/winctl2rust",
+                b"SetWindowsHookExW\0WH_MOUSE_LL_FAKE\0".as_slice(),
+            ),
+            (
+                "wh_getmessage_with_ll",
+                "winctl2rust/target/debug/winctl2rust",
+                b"SetWindowsHookExW\0WM_INPUT/WH_MOUSE_LLaudio_wheel_rules\0WH_GETMESSAGE\0"
+                    .as_slice(),
+            ),
+            (
+                "wh_callwndproc_with_ll",
+                "winctl2rust/target/debug/winctl2rust",
+                b"SetWindowsHookExW\0WM_INPUT/WH_MOUSE_LLaudio_wheel_rules\0WH_CALLWNDPROC\0"
+                    .as_slice(),
+            ),
+            (
+                "suspicious_dll_with_ll",
+                "winctl2rust/target/debug/winctl2rust",
+                b"SetWindowsHookExW\0WM_INPUT/WH_MOUSE_LLaudio_wheel_rules\0hook.dll\0".as_slice(),
+            ),
+            (
+                "non_winctl_binary",
+                "sys2rust/target/debug/sys2rust",
+                b"SetWindowsHookExW\0WM_INPUT/WH_MOUSE_LLaudio_wheel_rules\0".as_slice(),
+            ),
+        ] {
+            let dir = TempDir::new().unwrap();
+            write_elf(dir.path(), rel, payload);
+            let rep = run_r4_scan(&R4ScanConfig {
+                guap_root: dir.path().to_path_buf(),
+                scan_binaries: true,
+                scan_cli_mcp: false,
+            })
+            .unwrap();
+            assert!(
+                !rep.passed && rep.violations.iter().any(|v| v.rule_id == "R4-INJ-03"),
+                "ELF negative control `{label}` must fail R4-INJ-03, got {:?}",
+                rep.violations
+            );
+        }
+    }
+
+    #[test]
+    fn elf_rodata_net2rust_sanitizer_literals_and_negative_controls() {
+        // Positive: exact benign Linux ELF `.rodata` merged literals from `net2rust` / `net2rust-mcp`.
+        let dir_ok = TempDir::new().unwrap();
+        let mut ok_body = b"sanitize_wlan_profile_xml\0[REDACTED]\0".to_vec();
+        ok_body.extend_from_slice(
+            b"R4 violation: invalid CSV quote sequence in exported bytes<keymaterial:keymaterial\\/\\\\/\0",
+        );
+        ok_body.extend_from_slice(
+            br#"#,=&lt;keyMaterial&gt;[REDACTED]&lt;/keyMaterial&gt;u0027recursion limit exceeded'R4 violation: unredacted <keyMaterial> value detected in exported bytesR4 violation: truncated unclosed <keyMaterial> value detected in exported bytesR4 violation: unredacted <keyMaterial> inside <keyMaterial> attributes detected in exported bytesR4 violation: unclosed <keyMaterial> opening tag detected in exported bytes\u002f\\u002f\\u0022{"_":"<keyMaterial>[REDACTED]</keyMaterial>[REDACTED]"#,
+        );
+        ok_body.push(0);
+        ok_body.extend_from_slice(
+            b"#,=&lt;keyMaterial&gt;[REDACTED]&lt;/keyMaterial&gt;u0027recursion limit exceeded'\0",
+        );
+        ok_body.extend_from_slice(
+            b"x-amz-security-tokenapikeysessionjwtbearersecretpasswdcredential[REDACTED]; domainsecuremax-ageexpirespartitionedtokensidapi_key<keyMaterial>[REDACTED]</keyMaterial>keymaterial</unsafe precondition(s) violated: ptr::offset_from_unsigned requires `self >= origin`\0",
+        );
+        ok_body.extend_from_slice(
+            b"Saved WLAN Profiles (R4 Redacted)Saved WLAN profile metadata with R4 keyMaterial redaction (mutating reorder/delete/toggle-auto gated).radio.wifi-hosted\0",
+        );
+        ok_body.extend_from_slice(
+            b"Active Wi-Fi Connection Inforadio.wifi-connSaved WLAN profile metadata with R4 keyMaterial redaction (mutating reorder/delete/toggle-auto actions gated).GroupPolicyPerUserradio.wifi-profilesDecodedCodrawformat_typemajor_class\0",
+        );
+        write_elf(dir_ok.path(), "net2rust/target/debug/net2rust", &ok_body);
+        let rep_ok = run_r4_scan(&R4ScanConfig {
+            guap_root: dir_ok.path().to_path_buf(),
+            scan_binaries: true,
+            scan_cli_mcp: false,
+        })
+        .unwrap();
+        assert!(
+            rep_ok.passed,
+            "Legitimate net2rust ELF `.rodata` sanitizer patterns must pass, got {:?}",
+            rep_ok.violations
+        );
+
+        // Negative: unredacted `<keyMaterial>MySecret</keyMaterial>` appended to any benign
+        // `.rodata` string, rogue trailing text after `keymaterial</`, or non-`net2rust` binary must fail!
+        for (label, rel, bad_line) in [
+            (
+                "unredacted_after_csv_diag_frag",
+                "net2rust/target/debug/net2rust",
+                b"R4 violation: invalid CSV quote sequence in exported bytes<keymaterial:keymaterial<keyMaterial>MySecret</keyMaterial>".as_slice(),
+            ),
+            (
+                "unredacted_after_escaped_u0027",
+                "net2rust/target/debug/net2rust",
+                b"#,=&lt;keyMaterial&gt;[REDACTED]&lt;/keyMaterial&gt;u0027<keyMaterial>MySecret</keyMaterial>".as_slice(),
+            ),
+            (
+                "unredacted_after_keymaterial_close_frag",
+                "net2rust/target/debug/net2rust",
+                b"api_key<keyMaterial>[REDACTED]</keyMaterial>keymaterial</<keyMaterial>MySecret</keyMaterial>".as_slice(),
+            ),
+            (
+                "secret_tail_after_keymaterial_close_frag",
+                "net2rust/target/debug/net2rust",
+                b"api_key<keyMaterial>[REDACTED]</keyMaterial>keymaterial</MySecretPassphrase".as_slice(),
+            ),
+            (
+                "unredacted_after_wlan_profiles_desc",
+                "net2rust/target/debug/net2rust",
+                b"Saved WLAN profile metadata with R4 keyMaterial redaction (mutating reorder/delete/toggle-auto actions gated).<keyMaterial>MySecret</keyMaterial>".as_slice(),
+            ),
+            (
+                "unredacted_after_redacted_tail",
+                "net2rust/target/debug/net2rust",
+                b"<keyMaterial>[REDACTED]</keyMaterial>[REDACTED]MySecret".as_slice(),
+            ),
+            (
+                "non_net2rust_binary_with_benign_pattern",
+                "sys2rust/target/debug/sys2rust",
+                b"R4 violation: invalid CSV quote sequence in exported bytes<keymaterial:keymaterial\\/\\\\/".as_slice(),
+            ),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let mut body = b"sanitize_wlan_profile_xml\0[REDACTED]\0".to_vec();
+            body.extend_from_slice(bad_line);
+            write_elf(dir.path(), rel, &body);
+            let rep = run_r4_scan(&R4ScanConfig {
+                guap_root: dir.path().to_path_buf(),
+                scan_binaries: true,
+                scan_cli_mcp: false,
+            })
+            .unwrap();
+            assert!(
+                !rep.passed && rep.violations.iter().any(|v| v.rule_id == "R4-API-CRED-05"),
+                "ELF keyMaterial negative control `{label}` must fail R4-API-CRED-05, got {:?}",
+                rep.violations
+            );
+        }
+    }
 }

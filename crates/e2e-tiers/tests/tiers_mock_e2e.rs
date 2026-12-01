@@ -45,7 +45,11 @@ fn create_mock_guap_kit(guap_root: &Path) {
          pub trait ActionCommand {}\n\
          pub enum FilterExpr { Contains }\n\
          pub struct TableTextCompare;\n\
-         pub struct TableTextDiff;\n",
+         pub struct TableTextDiff;\n\
+         pub trait SuiteWorkbenchHost {\n\
+             fn approve_mutating_card(&self, _card_id: &str, _actor: &str) -> Option<Result<(), String>> { None }\n\
+             fn undo_executed_card(&self, _card_id: &str, _actor: &str) -> Option<Result<(), String>> { None }\n\
+         }\n",
     );
     write_file(
         &kit.join("crates/guap-table/tests/synthetic_10k.rs"),
@@ -101,6 +105,8 @@ fn create_mock_guap_kit(guap_root: &Path) {
          #[cfg(test)]\nmod state {\n    #[cfg(test)]\n    mod tests {\n\
              #[test] fn win32_state_25k_no_cap_filter_sort_and_export() {}\n\
              #[test] fn utf16_buf_write_empty_exact_and_surrogate_safe() {}\n\
+             #[test] fn win32_cockpit_enforces_preconditions_token_cleanup_and_host_delegation() {}\n\
+             #[test] fn win32_cockpit_ignores_reapprove_on_executed_rolledback_and_rejected_cards() {}\n\
          }\n}\n",
     );
 
@@ -114,7 +120,10 @@ fn create_mock_guap_kit(guap_root: &Path) {
         "pub struct IcedSuiteConfig;\n\
          pub struct IcedDataGrid;\n\
          pub enum DataGridMessage { NextPage }\npub enum GridMessage { NextPage }\n\
-         pub fn run_iced_suite() {}\n",
+         pub fn run_iced_suite() {}\n\
+         #[cfg(test)]\nmod tests {\n\
+             #[test] fn iced_cockpit_enforces_preconditions_token_cleanup_and_host_delegation() {}\n\
+         }\n",
     );
     write_file(
         &kit.join("crates/guap-gui-iced/tests/grid_headless.rs"),
@@ -128,11 +137,28 @@ fn create_mock_guap_kit(guap_root: &Path) {
     );
     write_file(
         &kit.join("crates/guap-mcp/src/lib.rs"),
-        "pub enum PolicyMode { ReadOnlyOnly, AllowMutating }\n\
+        "pub enum PolicyMode { ReadOnlyOnly, DryRunOnly, AllowMutating }\n\
          pub struct McpServerRegistry;\n\
          pub struct McpServer;\n\
+         pub struct RollbackSnapshot;\n\
+         pub struct RollbackStore;\n\
+         pub fn validate_against_schema() {}\n\
+         pub fn dispatch_rollback() {}\n\
          pub fn execute_tool_call() {}\n\
-         pub const PROTOCOL_VERSION: &str = \"2024-11-05\";\npub trait ActionCommand {}\npub const ERR_SAFETY_REFUSAL: i32 = -32003;\n",
+         pub const PROTOCOL_VERSION: &str = \"2024-11-05\";\n\
+         pub const ROLLBACK_METHOD: &str = \"guap/rollback\";\n\
+         pub const ROLLBACK_CAP: &str = \"guapRollback\";\n\
+         pub trait ActionCommand {\n\
+             fn supports_rollback(&self) -> bool { false }\n\
+             fn rollback(&self) {}\n\
+         }\n\
+         pub const ERR_SAFETY_REFUSAL: i32 = -32003;\n\
+         #[cfg(test)]\nmod schema {\n    #[cfg(test)]\n    mod tests {\n\
+             #[test] fn validates_required_and_optional_null_semantics() {}\n\
+             #[test] fn validates_types_union_enum_and_integer_vs_number() {}\n\
+             #[test] fn validates_numeric_string_and_array_bounds() {}\n\
+             #[test] fn validates_additional_properties_bool_and_subschema() {}\n\
+         }\n}\n",
     );
     write_file(
         &kit.join("crates/guap-mcp/tests/mcp_contract.rs"),
@@ -140,7 +166,9 @@ fn create_mock_guap_kit(guap_root: &Path) {
          #[test] fn tools_list_annotations_and_table_provider_query() {}\n\
          #[test] fn policy_gates_enforce_32003_and_allow_confirmed_mutations() {}\n\
          #[test] fn stdio_frame_loop_processes_stream() {}\n\
-         #[test] fn non_read_only_table_provider_exposes_confirm_destructive_and_enforces_32003() {}\n",
+         #[test] fn non_read_only_table_provider_exposes_confirm_destructive_and_enforces_32003() {}\n\
+         #[test] fn action_dispatch_validates_augmented_schema_with_32003_precedence() {}\n\
+         #[test] fn initialize_advertises_guap_rollback_and_dispatch_enforces_contract() {}\n",
     );
 }
 
@@ -187,6 +215,12 @@ fn setup_mock_guap_root(place_binaries: bool) -> TempDir {
                 .join(format!("{ws}{exe_suffix}"));
             std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
             std::fs::copy(&mock_bin, &dst).unwrap();
+            if ws == "robocopy2rust" {
+                let mcp_dst = ws_dir
+                    .join("target/debug")
+                    .join(format!("{ws}-mcp{exe_suffix}"));
+                std::fs::copy(&mock_bin, &mcp_dst).unwrap();
+            }
         }
     }
 
@@ -240,6 +274,12 @@ fn setup_mock_guap_root(place_binaries: bool) -> TempDir {
                 .join(format!("{ws}{exe_suffix}"));
             std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
             std::fs::copy(&mock_bin, &dst).unwrap();
+            if ws == "robocopy2rust" {
+                let mcp_dst = ws_dir
+                    .join("target/debug")
+                    .join(format!("{ws}-mcp{exe_suffix}"));
+                std::fs::copy(&mock_bin, &mcp_dst).unwrap();
+            }
         }
     }
 
@@ -259,18 +299,21 @@ fn setup_mock_guap_root(place_binaries: bool) -> TempDir {
 
 TOOLS = [
     {"name":"mail2mail_info","description":"info","annotations":{"readOnlyHint":True,"destructiveHint":False},"inputSchema":{"type":"object","properties":{}}},
-    {"name":"mail2mail_sniff","description":"sniff","annotations":{"readOnlyHint":True,"destructiveHint":False},"inputSchema":{"type":"object","properties":{"path":{"type":"string"}}}},
-    {"name":"mail2mail_convert","description":"convert","annotations":{"readOnlyHint":False,"destructiveHint":False},"inputSchema":{"type":"object","properties":{"source":{"type":"string"},"destination":{"type":"string"}}}},
-    {"name":"mail2mail_audit","description":"audit","annotations":{"readOnlyHint":True,"destructiveHint":False},"inputSchema":{"type":"object","properties":{"path":{"type":"string"},"output_csv":{"type":"string"}}}},
-    {"name":"mail2mail_split","description":"split","annotations":{"readOnlyHint":False,"destructiveHint":False},"inputSchema":{"type":"object","properties":{"source":{"type":"string"},"destination_dir":{"type":"string"}}}},
+    {"name":"mail2mail_sniff","description":"sniff","annotations":{"readOnlyHint":True,"destructiveHint":False},"inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},
+    {"name":"mail2mail_convert","description":"convert","annotations":{"readOnlyHint":False,"destructiveHint":False},"inputSchema":{"type":"object","properties":{"source":{"type":"string"},"destination":{"type":"string"},"dry_run":{"type":"boolean"}},"required":["source","destination"],"additionalProperties":False}},
+    {"name":"mail2mail_audit","description":"audit","annotations":{"readOnlyHint":True,"destructiveHint":False},"inputSchema":{"type":"object","properties":{"path":{"type":"string"},"output_csv":{"type":"string"}},"required":["path"]}},
+    {"name":"mail2mail_split","description":"split","annotations":{"readOnlyHint":False,"destructiveHint":False},"inputSchema":{"type":"object","properties":{"source":{"type":"string"},"destination_dir":{"type":"string"},"dry_run":{"type":"boolean"}},"required":["source","destination_dir"]}},
 ]
 
 if "--help" in sys.argv or "-h" in sys.argv:
-    print("mail2mail MCP Server\n  --tools\n  --allow-mutating")
+    print("mail2mail MCP Server\n  --tools\n  --dry-run-only\n  --allow-mutating")
     sys.exit(0)
 if "--tools" in sys.argv:
     print(json.dumps(TOOLS))
     sys.exit(0)
+
+dry_run_only = "--dry-run-only" in sys.argv
+allow_mutating = "--allow-mutating" in sys.argv and not dry_run_only
 
 for raw in sys.stdin:
     line = raw.strip()
@@ -286,11 +329,23 @@ for raw in sys.stdin:
     if method.startswith("notifications/") or rid is None:
         continue
     if method == "initialize":
-        resp = {"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"mail2mail-mcp","version":"0.1.0"}}}
+        resp = {"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{},"experimental":{"guapRollback":True}},"serverInfo":{"name":"mail2mail-mcp","version":"0.1.0"}}}
     elif method == "ping":
         resp = {"jsonrpc":"2.0","id":rid,"result":{}}
     elif method == "tools/list":
         resp = {"jsonrpc":"2.0","id":rid,"result":{"tools":TOOLS}}
+    elif method == "guap/rollback":
+        params = req.get("params")
+        if not dry_run_only and not allow_mutating:
+            resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32003,"message":"SAFETY REFUSAL: blocked under ReadOnlyOnly policy"}}
+        elif not isinstance(params, dict) or not isinstance(params.get("snapshot"), dict) or not params["snapshot"].get("action"):
+            resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32602,"message":"Invalid rollback snapshot"}}
+        elif params["snapshot"].get("restorable") is not True:
+            resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32602,"message":"Snapshot is non-restorable"}}
+        elif params.get("dry_run") is not True and dry_run_only:
+            resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32003,"message":"SAFETY REFUSAL: dry_run=true required under DryRunOnly"}}
+        else:
+            resp = {"jsonrpc":"2.0","id":rid,"result":{"content":[{"type":"text","text":json.dumps({"dry_run":True,"rolled_back":False})}],"structuredContent":{"dry_run":True,"rolled_back":False},"isError":False}}
     elif method == "tools/call":
         params = req.get("params") or {}
         name = params.get("name", "")
@@ -300,19 +355,30 @@ for raw in sys.stdin:
         else:
             args = args or {}
             is_mut = name in ("mail2mail_convert", "mail2mail_split") or (name == "mail2mail_audit" and bool(str(args.get("output_csv") or "").strip()))
-            if is_mut:
+            if is_mut and not dry_run_only and not allow_mutating:
                 resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32003,"message":"SAFETY REFUSAL: blocked under ReadOnlyOnly policy"}}
+            elif is_mut and dry_run_only and args.get("dry_run") is not True:
+                resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32003,"message":"SAFETY REFUSAL: dry_run=true required under DryRunOnly"}}
             elif name == "mail2mail_info":
                 resp = {"jsonrpc":"2.0","id":rid,"result":{"content":[{"type":"text","text":json.dumps({"server":"mail2mail-mcp"})}],"isError":False}}
             elif name == "mail2mail_sniff":
-                p = args.get("path", "")
-                if not os.path.exists(p):
+                p = args.get("path")
+                if not isinstance(p, str):
+                    resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32602,"message":"'path' must be a string"}}
+                elif not os.path.exists(p):
                     resp = {"jsonrpc":"2.0","id":rid,"result":{"content":[{"type":"text","text":"Error: missing"}],"isError":True}}
                 else:
                     resp = {"jsonrpc":"2.0","id":rid,"result":{"content":[{"type":"text","text":json.dumps({"format":"EML","path":p})}],"isError":False}}
+            elif name == "mail2mail_convert":
+                if not isinstance(args.get("source"), str) or not isinstance(args.get("destination"), str) or "__bogus_e2e" in args:
+                    resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32602,"message":"Invalid convert schema"}}
+                else:
+                    resp = {"jsonrpc":"2.0","id":rid,"result":{"content":[{"type":"text","text":json.dumps({"dry_run":True,"applied":False})}],"isError":False}}
             elif name == "mail2mail_audit":
-                p = args.get("path", "")
-                if not os.path.exists(p):
+                p = args.get("path")
+                if not isinstance(p, str):
+                    resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32602,"message":"'path' must be a string"}}
+                elif not os.path.exists(p):
                     resp = {"jsonrpc":"2.0","id":rid,"result":{"content":[{"type":"text","text":"Error: missing"}],"isError":True}}
                 else:
                     with open(p, "rb") as f:
@@ -1095,4 +1161,217 @@ fn test_net2rust_sockets_and_wol_mutating_schemas() {
         .expect("lan.wol.send must be listed");
     assert_eq!(wol["inputSchema"]["additionalProperties"], false);
     assert_eq!(wol["inputSchema"]["required"], serde_json::json!(["mac"]));
+}
+
+#[test]
+fn test_negative_mutating_schema_before_32003_fails_tier2() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _m = ModeGuard::set("mutating_schema_before_32003");
+
+    let guap_root = setup_mock_guap_root(true);
+    let fix_tmp = TempDir::new().unwrap();
+    let fixtures = materialize_all(fix_tmp.path()).unwrap();
+
+    for ws in [TargetWorkspace::Sys2Rust, TargetWorkspace::Robocopy2Rust] {
+        let report = run_tiers(&TierRunConfig {
+            guap_root: guap_root.path().to_path_buf(),
+            fixtures: fixtures.clone(),
+            tiers: vec![Tier::Tier2],
+            target: ws,
+            skip_cargo_build: true,
+        })
+        .unwrap();
+        let t2_05: Vec<_> = report
+            .results
+            .iter()
+            .filter(|r| r.id.ends_with("-05") && !r.id.starts_with("T2-FG-27"))
+            .collect();
+        assert!(!t2_05.is_empty(), "{ws:?} missing mutating T2-*-05 checks");
+        for r in t2_05 {
+            assert!(
+                !r.passed && !r.skipped,
+                "{ws:?} {} must FAIL when schema -32602 precedes -32003 under ReadOnlyOnly, got {r:?}",
+                r.id
+            );
+        }
+    }
+}
+
+#[test]
+fn test_negative_missing_rollback_capability_fails_tier2() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _m = ModeGuard::set("missing_rollback_capability");
+
+    let guap_root = setup_mock_guap_root(true);
+    let fix_tmp = TempDir::new().unwrap();
+    let fixtures = materialize_all(fix_tmp.path()).unwrap();
+
+    for ws in [TargetWorkspace::Sys2Rust, TargetWorkspace::Guap] {
+        let report = run_tiers(&TierRunConfig {
+            guap_root: guap_root.path().to_path_buf(),
+            fixtures: fixtures.clone(),
+            tiers: vec![Tier::Tier2],
+            target: ws,
+            skip_cargo_build: true,
+        })
+        .unwrap();
+        let fails = report
+            .results
+            .iter()
+            .filter(|r| !r.passed && !r.skipped)
+            .count();
+        assert!(
+            fails > 0,
+            "{ws:?} Tier 2 must FAIL when initialize omits experimental.guapRollback, got {report:?}"
+        );
+    }
+}
+
+#[test]
+fn test_negative_rollback_bypass_32003_fails_tier2_and_tier3() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _m = ModeGuard::set("rollback_bypass_32003");
+
+    let guap_root = setup_mock_guap_root(true);
+    let fix_tmp = TempDir::new().unwrap();
+    let fixtures = materialize_all(fix_tmp.path()).unwrap();
+
+    let sys_t2 = run_tiers(&TierRunConfig {
+        guap_root: guap_root.path().to_path_buf(),
+        fixtures: fixtures.clone(),
+        tiers: vec![Tier::Tier2],
+        target: TargetWorkspace::Sys2Rust,
+        skip_cargo_build: true,
+    })
+    .unwrap();
+    for r in sys_t2.results.iter().filter(|r| r.id.ends_with("-05")) {
+        assert!(
+            !r.passed && !r.skipped,
+            "Sys2Rust {} must FAIL when guap/rollback bypasses -32003 under ReadOnlyOnly",
+            r.id
+        );
+    }
+
+    let net_t3 = run_tiers(&TierRunConfig {
+        guap_root: guap_root.path().to_path_buf(),
+        fixtures,
+        tiers: vec![Tier::Tier3],
+        target: TargetWorkspace::Net2Rust,
+        skip_cargo_build: true,
+    })
+    .unwrap();
+    for r in net_t3.results.iter().filter(|r| r.id != "T3-24") {
+        assert!(
+            !r.passed && !r.skipped,
+            "Net2Rust {} must FAIL when guap/rollback bypasses -32003 under DryRunOnly",
+            r.id
+        );
+    }
+}
+
+#[test]
+fn test_guap_bridge_prespawn_32602_approvals_rollback_and_usb_lockout() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let guap_root = setup_mock_guap_root(true);
+    let fix_tmp = TempDir::new().unwrap();
+    let fixtures = materialize_all(fix_tmp.path()).unwrap();
+
+    // Negative: bridge_prespawn_skip_32602 must fail T3-35
+    {
+        let _m = ModeGuard::set("bridge_prespawn_skip_32602");
+        let report = run_tiers(&TierRunConfig {
+            guap_root: guap_root.path().to_path_buf(),
+            fixtures: fixtures.clone(),
+            tiers: vec![Tier::Tier3],
+            target: TargetWorkspace::Guap,
+            skip_cargo_build: true,
+        })
+        .unwrap();
+        let t3_35 = report.results.iter().find(|r| r.id == "T3-35").unwrap();
+        assert!(
+            !t3_35.passed && !t3_35.skipped,
+            "T3-35 must FAIL when guap bridge skips pre-spawn -32602 validation, got {t3_35:?}"
+        );
+    }
+
+    // Positive: T3-35 passes with pre-spawn -32602 + usb-forensics lockout
+    {
+        let _m = ModeGuard::set("ok");
+        let report = run_tiers(&TierRunConfig {
+            guap_root: guap_root.path().to_path_buf(),
+            fixtures,
+            tiers: vec![Tier::Tier3],
+            target: TargetWorkspace::Guap,
+            skip_cargo_build: true,
+        })
+        .unwrap();
+        let t3_35 = report.results.iter().find(|r| r.id == "T3-35").unwrap();
+        assert!(t3_35.passed, "T3-35 must PASS under ok mode, got {t3_35:?}");
+
+        // Positive CLI approvals rollback --dry-run --json, live approvals rollback --json, and usb-forensics lockout
+        let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
+        let guap_bin = guap_root
+            .path()
+            .join("guap/target/debug")
+            .join(format!("guap{exe_suffix}"));
+        let state_dir = TempDir::new().unwrap();
+        let state_str = state_dir.path().display().to_string();
+
+        let dry_rb = std::process::Command::new(&guap_bin)
+            .args([
+                "--offline",
+                "--state-dir",
+                &state_str,
+                "approvals",
+                "rollback",
+                "card-mock-1",
+                "--dry-run",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(dry_rb.status.success());
+        let dry_val: serde_json::Value = serde_json::from_slice(&dry_rb.stdout).unwrap();
+        assert_eq!(dry_val["status"], "executed");
+        assert_eq!(dry_val["dry_run"], true);
+
+        let live_rb = std::process::Command::new(&guap_bin)
+            .args([
+                "--offline",
+                "--state-dir",
+                &state_str,
+                "approvals",
+                "rollback",
+                "card-mock-1",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(live_rb.status.success());
+        let live_val: serde_json::Value = serde_json::from_slice(&live_rb.stdout).unwrap();
+        assert_eq!(live_val["status"], "rolled_back");
+        assert_eq!(live_val["dry_run"], false);
+
+        let usb_rb = std::process::Command::new(&guap_bin)
+            .args([
+                "--offline",
+                "--state-dir",
+                &state_str,
+                "--profile",
+                "usb-forensics",
+                "approvals",
+                "rollback",
+                "card-mock-1",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(!usb_rb.status.success());
+        assert!(
+            String::from_utf8_lossy(&usb_rb.stderr).contains("UsbForensics"),
+            "expected UsbForensics denial in stderr: {}",
+            String::from_utf8_lossy(&usb_rb.stderr)
+        );
+    }
 }

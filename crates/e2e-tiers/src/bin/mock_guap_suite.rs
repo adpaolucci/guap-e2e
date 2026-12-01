@@ -10,13 +10,24 @@ use e2e_tiers::export_verify::{
     sha256_hex, sha512_hex,
 };
 use e2e_tiers::{CliExportStyle, FeatureGroupDef, McpArgsKind, MutatingArgsKind, TargetWorkspace};
+use guap_mcp::{PolicyMode, RollbackSnapshot, validate_against_schema};
 use serde_json::{Value, json};
+
+fn is_direct_mcp_binary() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| {
+            p.file_stem()
+                .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        })
+        .is_some_and(|s| s.ends_with("-mcp"))
+}
 
 fn detect_workspace() -> TargetWorkspace {
     if let Ok(ws) = std::env::var("MOCK_GUAP_WORKSPACE") {
         match ws.as_str() {
             "guap" => return TargetWorkspace::Guap,
-            "robocopy2rust" => return TargetWorkspace::Robocopy2Rust,
+            "robocopy2rust" | "robocopy2rust-mcp" => return TargetWorkspace::Robocopy2Rust,
             "forensics2rust" => return TargetWorkspace::Forensics2Rust,
             "chrome2rust" => return TargetWorkspace::Chrome2Rust,
             "mail2rust" => return TargetWorkspace::Mail2Rust,
@@ -37,7 +48,7 @@ fn detect_workspace() -> TargetWorkspace {
         .unwrap_or_default();
     match stem.as_str() {
         "guap" => TargetWorkspace::Guap,
-        "robocopy2rust" => TargetWorkspace::Robocopy2Rust,
+        "robocopy2rust" | "robocopy2rust-mcp" => TargetWorkspace::Robocopy2Rust,
         "forensics2rust" => TargetWorkspace::Forensics2Rust,
         "chrome2rust" => TargetWorkspace::Chrome2Rust,
         "mail2rust" => TargetWorkspace::Mail2Rust,
@@ -162,7 +173,7 @@ fn build_schema(args_kind: McpArgsKind, mutating: bool) -> Value {
             props = json!({
                 "filter": { "type": "string" },
                 "sort": { "type": "string" },
-                "limit": { "type": "integer" }
+                "limit": { "type": "integer", "minimum": 1 }
             });
             if mutating {
                 props["confirm_destructive"] = json!({ "type": "boolean" });
@@ -201,51 +212,162 @@ fn build_mutating_schema(args_kind: MutatingArgsKind) -> Value {
             props["interface"] = json!({ "type": "string" });
             props["servers"] = json!({ "type": "array", "items": { "type": "string" } });
             props["ipv6"] = json!({ "type": "boolean" });
-            return json!({
+            json!({
                 "type": "object",
                 "properties": props,
                 "required": ["interface"]
-            });
+            })
         }
         MutatingArgsKind::NetRadioWifiSetOrder => {
             props["profile_name"] = json!({ "type": "string" });
             props["position"] = json!({ "type": "integer", "minimum": 0 });
-            return json!({
+            json!({
                 "type": "object",
                 "properties": props,
                 "required": ["profile_name", "position"]
-            });
+            })
         }
         MutatingArgsKind::NetSocketsClose => {
             props["local_addr"] = json!({ "type": "string" });
             props["local_port"] = json!({ "type": "integer", "minimum": 1, "maximum": 65535 });
             props["remote_addr"] = json!({ "type": "string" });
             props["remote_port"] = json!({ "type": "integer", "minimum": 0, "maximum": 65535 });
-            return json!({
+            json!({
                 "type": "object",
                 "properties": props,
                 "required": ["local_addr", "local_port", "remote_addr", "remote_port"],
                 "additionalProperties": false
-            });
+            })
         }
         MutatingArgsKind::NetLanWol => {
             props["mac"] = json!({ "type": "string" });
             props["broadcast_ip"] = json!({ "type": "string" });
             props["port"] = json!({ "type": "integer", "minimum": 1, "maximum": 65535 });
             props["repeat_count"] = json!({ "type": "integer", "minimum": 1, "maximum": 10 });
-            return json!({
+            json!({
                 "type": "object",
                 "properties": props,
                 "required": ["mac"],
                 "additionalProperties": false
-            });
+            })
         }
-        _ => {}
+        MutatingArgsKind::MailNk2Edit => {
+            props["path"] = json!({ "type": "string" });
+            props["dedup"] = json!({ "type": "boolean" });
+            json!({
+                "type": "object",
+                "properties": props,
+                "required": ["path"],
+                "additionalProperties": false
+            })
+        }
+        MutatingArgsKind::AndroidWpdDelete => {
+            props["device_id"] = json!({ "type": "string" });
+            props["object_id"] = json!({ "type": "string" });
+            json!({
+                "type": "object",
+                "properties": props,
+                "required": ["device_id", "object_id"],
+                "additionalProperties": false
+            })
+        }
+        MutatingArgsKind::SysProcTerminate => {
+            props["pid"] = json!({ "type": "integer" });
+            json!({
+                "type": "object",
+                "properties": props,
+                "required": ["pid"],
+                "additionalProperties": false
+            })
+        }
+        MutatingArgsKind::SysHwServiceControl => {
+            props["service_name"] = json!({ "type": "string" });
+            props["action"] = json!({ "type": "string" });
+            json!({
+                "type": "object",
+                "properties": props,
+                "required": ["service_name", "action"],
+                "additionalProperties": false
+            })
+        }
+        MutatingArgsKind::SysShellPrivacyClean => {
+            props["categories"] = json!({ "type": "array", "items": { "type": "string" } });
+            json!({
+                "type": "object",
+                "properties": props,
+                "required": ["categories"],
+                "additionalProperties": false
+            })
+        }
+        MutatingArgsKind::FsBulkTargets => {
+            props["targets"] = json!({ "type": "array", "items": { "type": "string" } });
+            json!({
+                "type": "object",
+                "properties": props,
+                "required": ["targets"],
+                "additionalProperties": false
+            })
+        }
+        MutatingArgsKind::FsAdsDelete => {
+            props["file_path"] = json!({ "type": "string" });
+            props["stream_name"] = json!({ "type": "string" });
+            json!({
+                "type": "object",
+                "properties": props,
+                "required": ["file_path", "stream_name"],
+                "additionalProperties": false
+            })
+        }
+        MutatingArgsKind::WinctlCmdScript => {
+            props["script"] = json!({ "type": "string" });
+            json!({
+                "type": "object",
+                "properties": props,
+                "required": ["script"],
+                "additionalProperties": false
+            })
+        }
+        MutatingArgsKind::WinctlAudioCtl => {
+            props["verb"] = json!({ "type": "string" });
+            props["target"] = json!({ "type": "string" });
+            props["args"] = json!({ "type": "array", "items": { "type": "string" } });
+            json!({
+                "type": "object",
+                "properties": props,
+                "required": ["verb", "target"],
+                "additionalProperties": false
+            })
+        }
+        MutatingArgsKind::WinctlDisplayDdc => {
+            props["monitor"] = json!({ "type": "string" });
+            props["vcp_code"] = json!({ "type": "integer" });
+            props["value"] = json!({ "type": "integer" });
+            json!({
+                "type": "object",
+                "properties": props,
+                "required": ["monitor", "vcp_code", "value"],
+                "additionalProperties": false
+            })
+        }
+        MutatingArgsKind::WinctlDesktopClip => {
+            props["operation"] = json!({ "type": "string" });
+            json!({
+                "type": "object",
+                "properties": props,
+                "required": ["operation"],
+                "additionalProperties": false
+            })
+        }
+        MutatingArgsKind::PathGeneric => {
+            props["path"] = json!({ "type": "string" });
+            json!({
+                "type": "object",
+                "properties": props,
+                "required": ["path"],
+                "additionalProperties": false
+            })
+        }
     }
-    json!({
-        "type": "object",
-        "properties": props
-    })
 }
 
 fn build_mcp_tools_json(ws: TargetWorkspace) -> Vec<Value> {
@@ -268,7 +390,7 @@ fn build_mcp_tools_json(ws: TargetWorkspace) -> Vec<Value> {
             json!({"name":"robocopy2rust_decode_exit_code","description":"Decode exit code","inputSchema":{"type":"object","properties":{"code":{"type":"integer"}}},"annotations":{"readOnlyHint":true,"destructiveHint":false}}),
             json!({"name":"robocopy2rust_profiles","description":"Manage saved profiles","inputSchema":{"type":"object","properties":{"action":{"type":"string"}}},"annotations":{"readOnlyHint":false,"destructiveHint":true}}),
             json!({"name":"robocopy2rust_dry_run","description":"Dry run /L","inputSchema":{"type":"object","properties":{"source":{"type":"string"},"destination":{"type":"string"}}},"annotations":{"readOnlyHint":true,"destructiveHint":false}}),
-            json!({"name":"robocopy2rust_run","description":"Execute robocopy job","inputSchema":{"type":"object","properties":{"source":{"type":"string"},"destination":{"type":"string"}}},"annotations":{"readOnlyHint":false,"destructiveHint":true}}),
+            json!({"name":"robocopy2rust_run","description":"Execute robocopy job","inputSchema":{"type":"object","properties":{"job":{"type":"object"},"command":{"type":"string"},"source":{"type":"string"},"destination":{"type":"string"},"preset":{"type":"string"},"file_specs":{"type":"array","items":{"type":"string"}},"dry_run":{"type":"boolean"},"confirm_destructive":{"type":"boolean"}}},"annotations":{"readOnlyHint":false,"destructiveHint":true}}),
             json!({"name":"robocopy2rust_report","description":"Write audit report","inputSchema":{"type":"object","properties":{"output":{"type":"string"}}},"annotations":{"readOnlyHint":false,"destructiveHint":false}}),
         ];
     }
@@ -374,20 +496,55 @@ fn make_row_payload(ws: TargetWorkspace, tool_id: &str, mode: &str) -> Value {
     })
 }
 
-fn run_mcp_server(ws: TargetWorkspace, args: &[String]) {
-    let mut read_only = true;
+fn run_mcp_server(
+    ws: TargetWorkspace,
+    args: &[String],
+    usb_forensics: bool,
+    workspace_root: Option<&Path>,
+) {
+    let mut policy = PolicyMode::ReadOnlyOnly;
     let mut i = 0usize;
     while i < args.len() {
         if args[i] == "--policy" && i + 1 < args.len() {
-            read_only = args[i + 1] != "allow-mutating";
+            policy = if args[i + 1] == "allow-mutating" {
+                PolicyMode::AllowMutating
+            } else if args[i + 1] == "dry-run-only" {
+                PolicyMode::DryRunOnly
+            } else {
+                PolicyMode::ReadOnlyOnly
+            };
             i += 2;
+        } else if args[i] == "--dry-run-only" {
+            policy = PolicyMode::DryRunOnly;
+            i += 1;
+        } else if args[i] == "--allow-mutating" {
+            if policy != PolicyMode::DryRunOnly {
+                policy = PolicyMode::AllowMutating;
+            }
+            i += 1;
         } else {
             i += 1;
         }
     }
+    if usb_forensics {
+        policy = PolicyMode::ReadOnlyOnly;
+    }
+    let read_only = policy == PolicyMode::ReadOnlyOnly;
     let mode = mock_mode();
     let tools = build_mcp_tools_json(ws);
     let groups = ws_groups(ws);
+    let ready_robo = workspace_root.is_some_and(|root| {
+        let exe = if cfg!(windows) {
+            "robocopy2rust-mcp.exe"
+        } else {
+            "robocopy2rust-mcp"
+        };
+        root.join("robocopy2rust/target/debug").join(exe).is_file()
+            || root
+                .join("robocopy2rust/target/release")
+                .join(exe)
+                .is_file()
+    });
 
     let stdin = io::stdin();
     let mut stdout = io::stdout();
@@ -418,17 +575,114 @@ fn run_mcp_server(ws: TargetWorkspace, args: &[String]) {
         }
         let id = id.unwrap();
         let resp = match method {
-            "initialize" => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": { "tools": {} },
-                    "serverInfo": { "name": format!("{ws:?}").to_ascii_lowercase(), "version": "0.1.0" }
-                }
-            }),
+            "initialize" => {
+                let caps = if mode == "missing_rollback_capability" {
+                    json!({ "tools": {} })
+                } else {
+                    json!({ "tools": {}, "experimental": { "guapRollback": true } })
+                };
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": caps,
+                        "serverInfo": { "name": format!("{ws:?}").to_ascii_lowercase(), "version": "0.1.0" }
+                    }
+                })
+            }
             "ping" => json!({"jsonrpc":"2.0","id":id,"result":{}}),
             "tools/list" => json!({"jsonrpc":"2.0","id":id,"result":{"tools": tools}}),
+            "guap/rollback" => {
+                let params = req.get("params").cloned().unwrap_or(Value::Null);
+                if (usb_forensics || read_only) && mode != "rollback_bypass_32003" {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {
+                            "code": -32003,
+                            "message": "SAFETY REFUSAL: guap/rollback is blocked under ReadOnlyOnly/forensic_lock policy"
+                        }
+                    })
+                } else if !params.is_object() {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": -32602, "message": "guap/rollback requires a 'params' object"}
+                    })
+                } else if let Some(snap_val) = params.get("snapshot")
+                    && let Ok(snap) = serde_json::from_value::<RollbackSnapshot>(snap_val.clone())
+                {
+                    if !snap.restorable {
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": {"code": -32602, "message": "rollback snapshot is non-restorable"}
+                        })
+                    } else {
+                        let dry_run = match params.get("dry_run") {
+                            None | Some(Value::Null) => Ok(false),
+                            Some(Value::Bool(b)) => Ok(*b),
+                            Some(_) => Err("dry_run must be boolean"),
+                        };
+                        let confirm = match params.get("confirm_destructive") {
+                            None | Some(Value::Null) => Ok(false),
+                            Some(Value::Bool(b)) => Ok(*b),
+                            Some(_) => Err("confirm_destructive must be boolean"),
+                        };
+                        match (dry_run, confirm) {
+                            (Err(m), _) | (_, Err(m)) => json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": {"code": -32602, "message": m}
+                            }),
+                            (Ok(dr), Ok(conf)) => {
+                                if policy == PolicyMode::DryRunOnly
+                                    && !dr
+                                    && mode != "rollback_bypass_32003"
+                                {
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "error": {"code": -32003, "message": "SAFETY REFUSAL: guap/rollback requires dry_run=true under DryRunOnly policy"}
+                                    })
+                                } else if policy == PolicyMode::AllowMutating
+                                    && !dr
+                                    && !conf
+                                    && mode != "rollback_bypass_32003"
+                                {
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "error": {"code": -32003, "message": "SAFETY REFUSAL: guap/rollback requires confirm_destructive=true under AllowMutating policy"}
+                                    })
+                                } else {
+                                    let payload = json!({
+                                        "rolled_back": !dr,
+                                        "dry_run": dr,
+                                        "snapshot_id": snap.snapshot_id
+                                    });
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {
+                                            "content": [{"type":"text","text":payload.to_string()}],
+                                            "structuredContent": payload,
+                                            "isError": false
+                                        }
+                                    })
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": -32602, "message": "invalid or missing rollback snapshot"}
+                    })
+                }
+            }
             "tools/call" => {
                 let params = req.get("params").cloned().unwrap_or(Value::Null);
                 let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -440,34 +694,104 @@ fn run_mcp_server(ws: TargetWorkspace, args: &[String]) {
                         "error": {"code": -32602, "message": "tool arguments must be a JSON object or null"}
                     })
                 } else if ws == TargetWorkspace::Guap {
+                    let arg_obj = if arguments.is_null() {
+                        json!({})
+                    } else {
+                        arguments.clone()
+                    };
                     match tool_name {
-                        "guap_host_summary" => json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "result": {
-                                "content": [{"type":"text","text":"{\"hostname\":\"mock-host\",\"status\":\"ok\"}"}],
-                                "isError": false
+                        "guap_host_summary" => {
+                            let body = json!({
+                                "hostname": "mock-host",
+                                "status": "ok",
+                                "host": {
+                                    "discovered_suites_ready": usize::from(ready_robo),
+                                    "discovered_suites_total": 10
+                                }
+                            });
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "content": [{"type":"text","text":body.to_string()}],
+                                    "isError": false
+                                }
+                            })
+                        }
+                        "guap_find_tools" => {
+                            let find_schema = json!({
+                                "type": "object",
+                                "properties": {
+                                    "query": { "type": "string" },
+                                    "domain": { "type": "string" },
+                                    "suite": { "type": "string" },
+                                    "read_only_only": { "type": "boolean" },
+                                    "available_only": { "type": "boolean" },
+                                    "limit": { "type": "integer", "minimum": 1, "maximum": 5 }
+                                },
+                                "required": ["query"]
+                            });
+                            if let Err(err) = validate_against_schema(&find_schema, &arg_obj) {
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "error": {"code": -32602, "message": err.to_string()}
+                                })
+                            } else {
+                                let body = json!({
+                                    "tools": [
+                                        { "qualified_id": "robocopy2rust/robocopy2rust_decode_exit_code", "suite_id": "robocopy2rust" },
+                                        { "qualified_id": "sys2rust/proc_list", "suite_id": "sys2rust" }
+                                    ]
+                                });
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "content": [{"type":"text","text":body.to_string()}],
+                                        "isError": false
+                                    }
+                                })
                             }
-                        }),
-                        "guap_find_tools" => json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "result": {
-                                "content": [{"type":"text","text":"{\"matches\":[{\"tool\":\"sys2rust/proc_list\"}]}"}],
-                                "isError": false
-                            }
-                        }),
+                        }
                         "guap_call_readonly" => {
-                            let target =
-                                arguments.get("tool").and_then(Value::as_str).unwrap_or("");
+                            let target = arg_obj.get("tool").and_then(Value::as_str).unwrap_or("");
                             if target.contains("service_set_start_mode")
                                 || target.contains("delete")
+                                || target.contains("robocopy2rust_run")
                             {
                                 json!({
                                     "jsonrpc": "2.0",
                                     "id": id,
                                     "error": {"code": -32003, "message": "SAFETY REFUSAL: mutating tool blocked under ReadOnlyOnly policy"}
                                 })
+                            } else if ready_robo
+                                && target == "robocopy2rust/robocopy2rust_decode_exit_code"
+                                && mode != "bridge_prespawn_skip_32602"
+                            {
+                                let sub_args = arg_obj
+                                    .get("arguments")
+                                    .cloned()
+                                    .unwrap_or_else(|| json!({}));
+                                let sub_schema = json!({
+                                    "type": "object",
+                                    "properties": { "code": { "type": "integer" } },
+                                    "required": ["code"],
+                                    "additionalProperties": false
+                                });
+                                if let Err(err) = validate_against_schema(&sub_schema, &sub_args) {
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "error": {"code": -32602, "message": err.to_string()}
+                                    })
+                                } else {
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {"content":[{"type":"text","text":"{\"code\":0}"}],"isError":false}
+                                    })
+                                }
                             } else {
                                 json!({
                                     "jsonrpc": "2.0",
@@ -482,20 +806,93 @@ fn run_mcp_server(ws: TargetWorkspace, args: &[String]) {
                             "result": {"content":[{"type":"text","text":"{\"findings\":[]}"}],"isError":false}
                         }),
                         "guap_stage_fix" => {
-                            let is_dry = arguments
-                                .get("dry_run")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false);
-                            let body = if is_dry {
-                                json!({"staged": false, "dry_run": true})
+                            if usb_forensics {
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "error": {"code": -32003, "message": "SAFETY REFUSAL: guap_stage_fix disabled in UsbForensics mode"}
+                                })
                             } else {
-                                json!({"staged": true, "card_id": "mock-card-1"})
-                            };
-                            json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "result": {"content":[{"type":"text","text":body.to_string()}],"isError":false}
-                            })
+                                let stage_schema = json!({
+                                    "type": "object",
+                                    "properties": {
+                                        "tool": { "type": "string" },
+                                        "arguments": { "type": "object" },
+                                        "rationale": { "type": "string" },
+                                        "rollback_hint": { "type": "string" },
+                                        "dry_run": { "type": "boolean" }
+                                    },
+                                    "required": ["tool", "rationale"]
+                                });
+                                if let Err(err) = validate_against_schema(&stage_schema, &arg_obj) {
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "error": {"code": -32602, "message": err.to_string()}
+                                    })
+                                } else if ready_robo
+                                    && arg_obj.get("tool").and_then(Value::as_str)
+                                        == Some("robocopy2rust/robocopy2rust_run")
+                                    && mode != "bridge_prespawn_skip_32602"
+                                {
+                                    let sub_args = arg_obj
+                                        .get("arguments")
+                                        .cloned()
+                                        .unwrap_or_else(|| json!({}));
+                                    let sub_schema = json!({
+                                        "type": "object",
+                                        "properties": {
+                                            "job": { "type": "object" },
+                                            "command": { "type": "string" },
+                                            "source": { "type": "string" },
+                                            "destination": { "type": "string" },
+                                            "preset": { "type": "string" },
+                                            "file_specs": { "type": "array", "items": { "type": "string" } },
+                                            "dry_run": { "type": "boolean" },
+                                            "confirm_destructive": { "type": "boolean" }
+                                        }
+                                    });
+                                    if let Err(err) =
+                                        validate_against_schema(&sub_schema, &sub_args)
+                                    {
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "error": {"code": -32602, "message": err.to_string()}
+                                        })
+                                    } else {
+                                        let is_dry = arg_obj
+                                            .get("dry_run")
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(false);
+                                        let body = if is_dry {
+                                            json!({"staged": false, "dry_run": true})
+                                        } else {
+                                            json!({"staged": true, "card_id": "mock-card-1"})
+                                        };
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": {"content":[{"type":"text","text":body.to_string()}],"isError":false}
+                                        })
+                                    }
+                                } else {
+                                    let is_dry = arg_obj
+                                        .get("dry_run")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false);
+                                    let body = if is_dry {
+                                        json!({"staged": false, "dry_run": true})
+                                    } else {
+                                        json!({"staged": true, "card_id": "mock-card-1"})
+                                    };
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {"content":[{"type":"text","text":body.to_string()}],"isError":false}
+                                    })
+                                }
+                            }
                         }
                         "guap_manage_schedule" => json!({
                             "jsonrpc": "2.0",
@@ -509,13 +906,55 @@ fn run_mcp_server(ws: TargetWorkspace, args: &[String]) {
                         }),
                     }
                 } else if ws == TargetWorkspace::Robocopy2Rust {
+                    let arg_obj = if arguments.is_null() {
+                        json!({})
+                    } else {
+                        arguments.clone()
+                    };
                     let is_mut = matches!(tool_name, "robocopy2rust_run" | "robocopy2rust_report")
                         || (tool_name == "robocopy2rust_profiles"
                             && matches!(
-                                arguments.get("action").and_then(Value::as_str),
+                                arg_obj.get("action").and_then(Value::as_str),
                                 Some("save" | "delete")
                             ));
-                    if is_mut && read_only && mode != "allow_mutating_readonly" {
+                    let dry_run_arg = match arg_obj.get("dry_run") {
+                        None | Some(Value::Null) => Ok(false),
+                        Some(Value::Bool(b)) => Ok(*b),
+                        Some(_) => Err("dry_run must be boolean"),
+                    };
+                    let robo_schema = match tool_name {
+                        "robocopy2rust_decode_exit_code" => Some(json!({
+                            "type": "object",
+                            "properties": { "code": { "type": "integer" } },
+                            "required": ["code"],
+                            "additionalProperties": false
+                        })),
+                        "robocopy2rust_run" => Some(json!({
+                            "type": "object",
+                            "properties": {
+                                "job": { "type": "object" },
+                                "command": { "type": "string" },
+                                "source": { "type": "string" },
+                                "destination": { "type": "string" },
+                                "preset": { "type": "string" },
+                                "file_specs": { "type": "array", "items": { "type": "string" } },
+                                "dry_run": { "type": "boolean" },
+                                "confirm_destructive": { "type": "boolean" }
+                            }
+                        })),
+                        _ => None,
+                    };
+                    if is_mut
+                        && mode == "mutating_schema_before_32003"
+                        && let Some(ref sc) = robo_schema
+                        && let Err(err) = validate_against_schema(sc, &arg_obj)
+                    {
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": {"code": -32602, "message": err.to_string()}
+                        })
+                    } else if is_mut && read_only && mode != "allow_mutating_readonly" {
                         json!({
                             "jsonrpc": "2.0",
                             "id": id,
@@ -523,6 +962,31 @@ fn run_mcp_server(ws: TargetWorkspace, args: &[String]) {
                                 "code": -32003,
                                 "message": format!("SAFETY REFUSAL: tool '{tool_name}' is mutating and blocked under ReadOnlyOnly policy")
                             }
+                        })
+                    } else if is_mut
+                        && policy == PolicyMode::DryRunOnly
+                        && !matches!(dry_run_arg, Ok(true))
+                        && mode != "allow_mutating_readonly"
+                    {
+                        match dry_run_arg {
+                            Err(m) => json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": {"code": -32602, "message": m}
+                            }),
+                            Ok(_) => json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": {"code": -32003, "message": format!("SAFETY REFUSAL: tool '{tool_name}' requires dry_run=true under DryRunOnly")}
+                            }),
+                        }
+                    } else if let Some(ref sc) = robo_schema
+                        && let Err(err) = validate_against_schema(sc, &arg_obj)
+                    {
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": {"code": -32602, "message": err.to_string()}
                         })
                     } else {
                         match tool_name {
@@ -537,15 +1001,15 @@ fn run_mcp_server(ws: TargetWorkspace, args: &[String]) {
                                 "result": {"content":[{"type":"text","text":"[{\"id\":\"exact-mirror\"}]"}],"isError":false}
                             }),
                             "robocopy2rust_build_command" => {
-                                let src = arguments
+                                let src = arg_obj
                                     .get("source")
                                     .and_then(Value::as_str)
                                     .unwrap_or("C:\\Src");
-                                let dst = arguments
+                                let dst = arg_obj
                                     .get("destination")
                                     .and_then(Value::as_str)
                                     .unwrap_or("D:\\Dst");
-                                let dry = arguments
+                                let dry = arg_obj
                                     .get("dry_run")
                                     .and_then(Value::as_bool)
                                     .unwrap_or(false);
@@ -566,7 +1030,7 @@ fn run_mcp_server(ws: TargetWorkspace, args: &[String]) {
                                 })
                             }
                             "robocopy2rust_parse_command" => {
-                                if let Some(rcj) = arguments.get("rcj_path").and_then(Value::as_str)
+                                if let Some(rcj) = arg_obj.get("rcj_path").and_then(Value::as_str)
                                     && !Path::new(rcj).is_file()
                                 {
                                     json!({
@@ -583,8 +1047,7 @@ fn run_mcp_server(ws: TargetWorkspace, args: &[String]) {
                                 }
                             }
                             "robocopy2rust_decode_exit_code" => {
-                                let code =
-                                    arguments.get("code").and_then(Value::as_i64).unwrap_or(0);
+                                let code = arg_obj.get("code").and_then(Value::as_i64).unwrap_or(0);
                                 let payload =
                                     json!({"code": code, "success": code < 8, "severity": "ok"});
                                 json!({
@@ -593,7 +1056,9 @@ fn run_mcp_server(ws: TargetWorkspace, args: &[String]) {
                                     "result": {"content":[{"type":"text","text":payload.to_string()}],"isError":false}
                                 })
                             }
-                            "robocopy2rust_profiles" | "robocopy2rust_dry_run" => json!({
+                            "robocopy2rust_profiles"
+                            | "robocopy2rust_dry_run"
+                            | "robocopy2rust_run" => json!({
                                 "jsonrpc": "2.0",
                                 "id": id,
                                 "result": {"content":[{"type":"text","text":"{\"ok\":true}"}],"isError":false}
@@ -606,9 +1071,14 @@ fn run_mcp_server(ws: TargetWorkspace, args: &[String]) {
                         }
                     }
                 } else {
-                    let is_mutating_spec = groups
+                    let arg_obj = if arguments.is_null() {
+                        json!({})
+                    } else {
+                        arguments.clone()
+                    };
+                    let mut_spec_opt = groups
                         .iter()
-                        .any(|fg| fg.mutating_action.is_some_and(|s| s.tool_id == tool_name));
+                        .find_map(|fg| fg.mutating_action.filter(|s| s.tool_id == tool_name));
                     let item_opt = groups
                         .iter()
                         .flat_map(|fg| fg.items.iter())
@@ -616,8 +1086,19 @@ fn run_mcp_server(ws: TargetWorkspace, args: &[String]) {
                     let is_mutating_item = item_opt.is_some_and(|it| it.mutating_capable);
                     let is_legacy = legacy_tools_for(ws).contains(&tool_name);
 
-                    if is_mutating_spec || is_mutating_item {
-                        if read_only && mode != "allow_mutating_readonly" {
+                    if mut_spec_opt.is_some() || is_mutating_item {
+                        let mut_schema = mut_spec_opt
+                            .map(|s| build_mutating_schema(s.args_kind))
+                            .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+                        if mode == "mutating_schema_before_32003"
+                            && let Err(err) = validate_against_schema(&mut_schema, &arg_obj)
+                        {
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": {"code": -32602, "message": err.to_string()}
+                            })
+                        } else if read_only && mode != "allow_mutating_readonly" {
                             json!({
                                 "jsonrpc": "2.0",
                                 "id": id,
@@ -627,17 +1108,49 @@ fn run_mcp_server(ws: TargetWorkspace, args: &[String]) {
                                 }
                             })
                         } else {
+                            let dry_run_arg = arg_obj
+                                .get("dry_run")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            if policy == PolicyMode::DryRunOnly
+                                && !dry_run_arg
+                                && mode != "allow_mutating_readonly"
+                            {
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "error": {
+                                        "code": -32003,
+                                        "message": format!("SAFETY REFUSAL: tool '{tool_name}' requires dry_run=true under DryRunOnly")
+                                    }
+                                })
+                            } else if let Err(err) = validate_against_schema(&mut_schema, &arg_obj)
+                            {
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "error": {"code": -32602, "message": err.to_string()}
+                                })
+                            } else {
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "content": [{"type": "text", "text": "{\"status\":\"mutated\"}"}],
+                                        "isError": false
+                                    }
+                                })
+                            }
+                        }
+                    } else if let Some(it) = item_opt {
+                        let ro_schema = build_schema(it.mcp_args, false);
+                        if let Err(err) = validate_against_schema(&ro_schema, &arg_obj) {
                             json!({
                                 "jsonrpc": "2.0",
                                 "id": id,
-                                "result": {
-                                    "content": [{"type": "text", "text": "{\"status\":\"mutated\"}"}],
-                                    "isError": false
-                                }
+                                "error": {"code": -32602, "message": err.to_string()}
                             })
-                        }
-                    } else if item_opt.is_some() || is_legacy {
-                        if mode == "non_json_mcp_radio"
+                        } else if mode == "non_json_mcp_radio"
                             && ws == TargetWorkspace::Net2Rust
                             && matches!(tool_name, "radio.wifi-info" | "radio.wifi-profiles")
                         {
@@ -650,15 +1163,11 @@ fn run_mcp_server(ws: TargetWorkspace, args: &[String]) {
                                 }
                             })
                         } else {
-                            let payload = if let Some(it) = item_opt {
-                                if !it.expects_nonempty_rows
-                                    && ws == TargetWorkspace::Sys2Rust
-                                    && matches!(tool_name, "pe_exports" | "pe_icons" | "pe_dotnet")
-                                {
-                                    json!({"tool_id": tool_name, "title": tool_name, "columns": [{"id":"n","label":"N"}], "rows": []})
-                                } else {
-                                    make_row_payload(ws, tool_name, &mode)
-                                }
+                            let payload = if !it.expects_nonempty_rows
+                                && ws == TargetWorkspace::Sys2Rust
+                                && matches!(tool_name, "pe_exports" | "pe_icons" | "pe_dotnet")
+                            {
+                                json!({"tool_id": tool_name, "title": tool_name, "columns": [{"id":"n","label":"N"}], "rows": []})
                             } else {
                                 make_row_payload(ws, tool_name, &mode)
                             };
@@ -671,6 +1180,16 @@ fn run_mcp_server(ws: TargetWorkspace, args: &[String]) {
                                 }
                             })
                         }
+                    } else if is_legacy {
+                        let payload = make_row_payload(ws, tool_name, &mode);
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{"type": "text", "text": serde_json::to_string(&payload).unwrap()}],
+                                "isError": false
+                            }
+                        })
                     } else if mode == "bad_32601_iserror" {
                         json!({
                             "jsonrpc": "2.0",
@@ -833,14 +1352,46 @@ fn main() {
         std::process::exit(1);
     }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    while !args.is_empty() {
-        if matches!(args[0].as_str(), "--log-level" | "--state-dir") && args.len() >= 2 {
-            args.drain(0..2);
-        } else if args[0] == "--offline" && args.len() >= 2 {
-            args.remove(0);
-        } else {
-            break;
+    let mut usb_forensics = false;
+    let mut workspace_root: Option<PathBuf> = None;
+    let mut i = 0usize;
+    let mut stripped = Vec::with_capacity(args.len());
+    while i < args.len() {
+        match args[i].as_str() {
+            "--log-level" | "--state-dir" | "--evidence-root" | "--custody-dir"
+                if i + 1 < args.len() =>
+            {
+                i += 2;
+            }
+            "--workspace-root" if i + 1 < args.len() => {
+                workspace_root = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--profile" if i + 1 < args.len() => {
+                usb_forensics = args[i + 1] == "usb-forensics";
+                i += 2;
+            }
+            "--offline" => {
+                i += 1;
+            }
+            _ => {
+                stripped.push(args[i].clone());
+                i += 1;
+            }
         }
+    }
+    args = stripped;
+
+    if is_direct_mcp_binary() {
+        if args.iter().any(|a| a == "--tools") {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&build_mcp_tools_json(ws)).unwrap()
+            );
+            return;
+        }
+        run_mcp_server(ws, &args, usb_forensics, workspace_root.as_deref());
+        return;
     }
 
     if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
@@ -853,12 +1404,8 @@ fn main() {
         std::process::exit(2);
     }
 
-    if args[0] == "mcp" || (args.len() >= 2 && args[0] == "--offline" && args[1] == "mcp") {
-        let mcp_tail = if args[0] == "--offline" {
-            &args[2..]
-        } else {
-            &args[1..]
-        };
+    if args[0] == "mcp" {
+        let mcp_tail = &args[1..];
         if mcp_tail.first().is_some_and(|s| s == "--tools") {
             println!(
                 "{}",
@@ -866,7 +1413,7 @@ fn main() {
             );
             return;
         }
-        run_mcp_server(ws, mcp_tail);
+        run_mcp_server(ws, mcp_tail, usb_forensics, workspace_root.as_deref());
         return;
     }
 
@@ -882,6 +1429,48 @@ fn main() {
                     println!("suite_{idx},ready,\"'=safe_cell_{idx}\"");
                 }
                 return;
+            }
+            "approvals" => {
+                let sub = args.get(1).map(String::as_str).unwrap_or("");
+                if sub == "rollback" {
+                    let card_id = args.get(2).map(String::as_str).unwrap_or("");
+                    let is_dry = args.iter().any(|a| a == "--dry-run");
+                    if usb_forensics {
+                        eprintln!(
+                            "-32003 SAFETY REFUSAL: Rolling back remediation cards is disabled in UsbForensics mode."
+                        );
+                        std::process::exit(1);
+                    }
+                    if card_id.is_empty() || card_id.starts_with("nonexistent") {
+                        eprintln!("Approval Card '{card_id}' not found");
+                        std::process::exit(1);
+                    }
+                    let status = if is_dry { "executed" } else { "rolled_back" };
+                    println!(
+                        "{}",
+                        json!({
+                            "card_id": card_id,
+                            "status": status,
+                            "dry_run": is_dry,
+                            "tool_id": "robocopy2rust/robocopy2rust_profiles",
+                            "execution_result": {
+                                "rolled_back": !is_dry
+                            }
+                        })
+                    );
+                    return;
+                }
+                if sub == "approve" {
+                    let card_id = args.get(2).map(String::as_str).unwrap_or("");
+                    if usb_forensics {
+                        eprintln!(
+                            "-32003 SAFETY REFUSAL: Approving remediation cards is disabled in UsbForensics mode."
+                        );
+                        std::process::exit(1);
+                    }
+                    println!("{}", json!({ "card_id": card_id, "status": "executed" }));
+                    return;
+                }
             }
             "runbook" => {
                 if args.get(1).map(String::as_str) == Some("list") {

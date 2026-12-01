@@ -12,6 +12,9 @@ use crate::workspace::truncate_preview;
 
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 pub const POLICY_DENIED_CODE: i64 = -32003;
+pub const INVALID_PARAMS_CODE: i64 = -32602;
+pub const METHOD_NOT_FOUND_CODE: i64 = -32601;
+pub const PARSE_ERROR_CODE: i64 = -32700;
 pub const MCP_IO_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct McpSession {
@@ -265,6 +268,10 @@ impl McpSession {
         )
     }
 
+    pub fn guap_rollback(&mut self, params: Value) -> anyhow::Result<Value> {
+        self.send_request("guap/rollback", params)
+    }
+
     pub fn close(mut self) -> anyhow::Result<String> {
         drop(self.stdin.take());
         let start = Instant::now();
@@ -319,6 +326,34 @@ impl Drop for McpSession {
             let _ = h.join();
         }
     }
+}
+
+pub fn assert_guap_rollback_capability(init_resp: &Value, suite_label: &str) -> anyhow::Result<()> {
+    let cap = init_resp
+        .pointer("/result/capabilities/experimental/guapRollback")
+        .and_then(Value::as_bool);
+    ensure!(
+        cap == Some(true),
+        "{suite_label} initialize missing capabilities.experimental.guapRollback == true, got: {init_resp}"
+    );
+    Ok(())
+}
+
+pub fn assert_jsonrpc_error_code(
+    resp: &Value,
+    expected_code: i64,
+    ctx: &str,
+) -> anyhow::Result<()> {
+    ensure!(
+        resp.get("result").is_none(),
+        "{ctx}: expected JSON-RPC error {expected_code}, but response contained 'result': {resp}"
+    );
+    let actual = resp.pointer("/error/code").and_then(Value::as_i64);
+    ensure!(
+        actual == Some(expected_code),
+        "{ctx}: expected JSON-RPC error code {expected_code}, got {actual:?} in {resp}"
+    );
+    Ok(())
 }
 
 pub fn assert_tool_call_ok(resp: &Value, tool_name: &str) -> anyhow::Result<String> {

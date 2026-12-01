@@ -640,4 +640,52 @@ fn tier4_s17_zero_write_evidence_integrity_and_write_separation() {
         "forbidden nested custody dir must not be created"
     );
     assert_eq!(before_hashes, snapshot_tree_hashes(&evidence_root));
+
+    // usb-forensics approvals rollback must also fail closed with zero writes to evidence_root
+    let rb_out = Command::new(&guap_bin)
+        .args([
+            "--offline",
+            "--state-dir",
+            &state_dir.to_string_lossy(),
+            "--profile",
+            "usb-forensics",
+            "--evidence-root",
+            &evidence_root.to_string_lossy(),
+            "--custody-dir",
+            &custody_dir.to_string_lossy(),
+            "approvals",
+            "rollback",
+            "test-card",
+            "--json",
+        ])
+        .output()
+        .expect("run guap usb-forensics approvals rollback");
+    assert!(
+        !rb_out.status.success(),
+        "guap --profile usb-forensics approvals rollback unexpectedly succeeded"
+    );
+    assert_ne!(
+        rb_out.status.code(),
+        Some(2),
+        "approvals rollback must be recognized by CLI (not clap exit-2): {}",
+        String::from_utf8_lossy(&rb_out.stderr)
+    );
+    let rb_diag = format!(
+        "{} {}",
+        String::from_utf8_lossy(&rb_out.stderr),
+        String::from_utf8_lossy(&rb_out.stdout)
+    )
+    .to_ascii_lowercase();
+    assert!(
+        rb_diag.contains("usbforensics")
+            || rb_diag.contains("policy")
+            || rb_diag.contains("disabled")
+            || rb_diag.contains("-32003"),
+        "expected UsbForensics lockout diagnostic, got: {rb_diag}"
+    );
+    assert_eq!(
+        before_hashes,
+        snapshot_tree_hashes(&evidence_root),
+        "evidence_root mutated during usb-forensics approvals rollback lockout"
+    );
 }

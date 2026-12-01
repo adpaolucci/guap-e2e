@@ -1,10 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, bail, ensure};
 use e2e_fixtures::MaterializedFixtures;
+use guap_mcp::{
+    ActionCommand, ActionRiskLevel, McpServerRegistry, McpToolError, PolicyMode, RollbackSnapshot,
+    validate_against_schema,
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -17,7 +22,11 @@ use crate::export_verify::{
     parse_rfc4180_csv, verify_csv_formula_neutralization,
     verify_csv_formula_neutralization_min_rows, verify_custody_manifest,
 };
-use crate::mcp_client::{McpSession, assert_policy_denied, assert_tool_call_ok};
+use crate::mcp_client::{
+    INVALID_PARAMS_CODE, METHOD_NOT_FOUND_CODE, McpSession, PARSE_ERROR_CODE, POLICY_DENIED_CODE,
+    assert_guap_rollback_capability, assert_jsonrpc_error_code, assert_policy_denied,
+    assert_tool_call_ok,
+};
 use crate::model::{
     CatalogCheckDef, CheckKind, CheckResult, CliExportStyle, CliInputStyle, CliLiveStyle,
     FeatureGroupDef, ItemSpec, McpArgsKind, MutatingActionSpec, MutatingArgsKind, TargetWorkspace,
@@ -544,6 +553,8 @@ fn run_guap_kit_contract_scan(
             "pub enum CellValue",
             "pub struct GuapQuery",
             "pub struct TableTextCompare",
+            "fn approve_mutating_card",
+            "fn undo_executed_card",
         ],
         "guap-export" => &[
             "pub enum ExportFormat",
@@ -561,6 +572,13 @@ fn run_guap_kit_contract_scan(
             "-32003",
             "pub enum PolicyMode",
             "pub trait ActionCommand",
+            "pub fn validate_against_schema",
+            "pub struct RollbackSnapshot",
+            "pub struct RollbackStore",
+            "\"guap/rollback\"",
+            "\"guapRollback\"",
+            "fn supports_rollback",
+            "fn rollback",
         ],
         _ => &[],
     };
@@ -946,8 +964,37 @@ fn run_guap_kit_boundary(
                 "--no-default-features",
                 "--lib",
             ],
-            2,
+            4,
         ),
+        ("guap-gui-iced", "rpc_policy_boundary") => {
+            let n1 = run_guap_kit_cargo_test_checked(
+                session,
+                &[
+                    "test",
+                    "--offline",
+                    "-p",
+                    "guap-gui-iced",
+                    "--lib",
+                    "iced_cockpit_enforces_preconditions_token_cleanup_and_host_delegation",
+                ],
+                1,
+            )?;
+            let n2 = run_guap_kit_cargo_test_checked(
+                session,
+                &[
+                    "test",
+                    "--offline",
+                    "-p",
+                    "guap-gui-iced",
+                    "--test",
+                    "grid_headless",
+                ],
+                1,
+            )?;
+            return Ok(CheckOutcome::Pass(format!(
+                "guap-gui-iced boundary (rpc_policy_boundary) via cargo test passed ({n1}+{n2})"
+            )));
+        }
         ("guap-gui-iced", _) => (
             &[
                 "test",
@@ -960,18 +1007,66 @@ fn run_guap_kit_boundary(
             1,
         ),
 
-        ("guap-mcp", "empty_schema") | ("guap-mcp", "invalid_query") => (
-            &[
-                "test",
-                "--offline",
-                "-p",
-                "guap-mcp",
-                "--test",
-                "mcp_contract",
-                "protocol_initialize_ping_notifications_and_errors",
-            ],
-            1,
-        ),
+        ("guap-mcp", "empty_schema") => {
+            let n1 = run_guap_kit_cargo_test_checked(
+                session,
+                &[
+                    "test",
+                    "--offline",
+                    "-p",
+                    "guap-mcp",
+                    "--lib",
+                    "schema::tests",
+                ],
+                4,
+            )?;
+            let n2 = run_guap_kit_cargo_test_checked(
+                session,
+                &[
+                    "test",
+                    "--offline",
+                    "-p",
+                    "guap-mcp",
+                    "--test",
+                    "mcp_contract",
+                    "protocol_initialize_ping_notifications_and_errors",
+                ],
+                1,
+            )?;
+            return Ok(CheckOutcome::Pass(format!(
+                "guap-mcp boundary (empty_schema) via cargo test passed ({n1}+{n2})"
+            )));
+        }
+        ("guap-mcp", "invalid_query") => {
+            let n1 = run_guap_kit_cargo_test_checked(
+                session,
+                &[
+                    "test",
+                    "--offline",
+                    "-p",
+                    "guap-mcp",
+                    "--lib",
+                    "schema::tests",
+                ],
+                4,
+            )?;
+            let n2 = run_guap_kit_cargo_test_checked(
+                session,
+                &[
+                    "test",
+                    "--offline",
+                    "-p",
+                    "guap-mcp",
+                    "--test",
+                    "mcp_contract",
+                    "action_dispatch_validates_augmented_schema_with_32003_precedence",
+                ],
+                1,
+            )?;
+            return Ok(CheckOutcome::Pass(format!(
+                "guap-mcp boundary (invalid_query) via cargo test passed ({n1}+{n2})"
+            )));
+        }
         ("guap-mcp", "injection_escape") => (
             &[
                 "test",
@@ -996,18 +1091,37 @@ fn run_guap_kit_boundary(
             ],
             1,
         ),
-        ("guap-mcp", "rpc_policy_boundary") => (
-            &[
-                "test",
-                "--offline",
-                "-p",
-                "guap-mcp",
-                "--test",
-                "mcp_contract",
-                "policy_gates_enforce_32003_and_allow_confirmed_mutations",
-            ],
-            1,
-        ),
+        ("guap-mcp", "rpc_policy_boundary") => {
+            let n1 = run_guap_kit_cargo_test_checked(
+                session,
+                &[
+                    "test",
+                    "--offline",
+                    "-p",
+                    "guap-mcp",
+                    "--test",
+                    "mcp_contract",
+                    "policy_gates_enforce_32003_and_allow_confirmed_mutations",
+                ],
+                1,
+            )?;
+            let n2 = run_guap_kit_cargo_test_checked(
+                session,
+                &[
+                    "test",
+                    "--offline",
+                    "-p",
+                    "guap-mcp",
+                    "--test",
+                    "mcp_contract",
+                    "initialize_advertises_guap_rollback_and_dispatch_enforces_contract",
+                ],
+                1,
+            )?;
+            return Ok(CheckOutcome::Pass(format!(
+                "guap-mcp boundary (rpc_policy_boundary) via cargo test passed ({n1}+{n2})"
+            )));
+        }
         _ => bail!("unknown guap-kit boundary ({}, {tag})", fg.domain_crate),
     };
     let n = run_guap_kit_cargo_test_checked(session, args, min_passed)?;
@@ -1053,14 +1167,158 @@ fn run_e2e_export_verifier_self_check(cfg: &TierRunConfig) -> anyhow::Result<Che
     )))
 }
 
+struct SelfCheckMutAction;
+
+impl ActionCommand for SelfCheckMutAction {
+    fn command_id(&self) -> &'static str {
+        "e2e_self_check_mut"
+    }
+
+    fn description(&self) -> &'static str {
+        "Self-check mutating ActionCommand with strict schema and rollback"
+    }
+
+    fn risk_level(&self) -> ActionRiskLevel {
+        ActionRiskLevel::Mutating
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "target": { "type": "string", "minLength": 1 },
+                "label": { "type": "string" }
+            },
+            "required": ["target"],
+            "additionalProperties": false
+        })
+    }
+
+    fn execute(&self, args: &Value, dry_run: bool) -> Result<Value, McpToolError> {
+        Ok(json!({ "target": args["target"], "dry_run": dry_run }))
+    }
+
+    fn supports_rollback(&self) -> bool {
+        true
+    }
+
+    fn rollback(&self, snapshot: &RollbackSnapshot, dry_run: bool) -> Result<Value, McpToolError> {
+        Ok(json!({
+            "rolled_back": !dry_run,
+            "dry_run": dry_run,
+            "snapshot_id": snapshot.snapshot_id,
+        }))
+    }
+}
+
 fn run_e2e_mcp_protocol_self_check() -> anyhow::Result<CheckOutcome> {
     let denied = json!({"jsonrpc":"2.0","id":1,"error":{"code":-32003,"message":"SAFETY REFUSAL"}});
     assert_policy_denied(&denied, "test_tool", true)?;
     let ok = json!({"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"rows\":[]}"}],"isError":false}});
     let txt = assert_tool_call_ok(&ok, "test_tool")?;
     ensure!(txt.contains("rows"));
+
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "path": { "type": "string", "minLength": 1 },
+            "label": { "type": "string" }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+    });
+    ensure!(
+        matches!(
+            validate_against_schema(&schema, &json!({})),
+            Err(McpToolError::InvalidParams(_))
+        ),
+        "validate_against_schema must reject missing required property"
+    );
+    ensure!(
+        matches!(
+            validate_against_schema(&schema, &json!({ "path": null })),
+            Err(McpToolError::InvalidParams(_))
+        ),
+        "validate_against_schema must reject null on required property"
+    );
+    ensure!(
+        matches!(
+            validate_against_schema(&schema, &json!({ "path": "ok", "extra": 1 })),
+            Err(McpToolError::InvalidParams(_))
+        ),
+        "validate_against_schema must reject unknown additional property"
+    );
+    validate_against_schema(&schema, &json!({ "path": "ok", "label": null }))
+        .context("validate_against_schema must accept optional null")?;
+
+    let mut reg = McpServerRegistry::new(PolicyMode::ReadOnlyOnly);
+    reg.register_action(Arc::new(SelfCheckMutAction));
+    let init = reg
+        .handle_jsonrpc_request(&json!({"jsonrpc":"2.0","id":10,"method":"initialize","params":{}}))
+        .context("missing initialize response")?;
+    assert_guap_rollback_capability(&init, "e2e-self-check")?;
+
+    let ro_prec = reg
+        .handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": { "name": "e2e_self_check_mut", "arguments": { "__bogus": 1, "dry_run": "bad" } }
+        }))
+        .context("missing ReadOnlyOnly dispatch response")?;
+    assert_jsonrpc_error_code(
+        &ro_prec,
+        POLICY_DENIED_CODE,
+        "self-check -32003 precedence over -32602",
+    )?;
+
+    let ro_rb = reg
+        .handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "guap/rollback",
+            "params": { "snapshot": "malformed" }
+        }))
+        .context("missing ReadOnlyOnly guap/rollback response")?;
+    assert_jsonrpc_error_code(
+        &ro_rb,
+        POLICY_DENIED_CODE,
+        "self-check guap/rollback -32003",
+    )?;
+
+    reg.set_policy(PolicyMode::DryRunOnly);
+    let dry_bad = reg
+        .handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": { "name": "e2e_self_check_mut", "arguments": { "__bogus": 1, "dry_run": true } }
+        }))
+        .context("missing DryRunOnly schema response")?;
+    assert_jsonrpc_error_code(
+        &dry_bad,
+        INVALID_PARAMS_CODE,
+        "self-check DryRunOnly invalid schema -32602",
+    )?;
+
+    let snap = RollbackSnapshot::new("e2e_self_check_mut", "svc", json!({}), "undo", true);
+    let rb_preview = reg
+        .handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "guap/rollback",
+            "params": { "snapshot": snap, "dry_run": true }
+        }))
+        .context("missing guap/rollback dry_run response")?;
+    ensure!(
+        rb_preview["result"]["isError"] == json!(false)
+            && rb_preview["result"]["structuredContent"]["dry_run"] == json!(true),
+        "self-check guap/rollback dry_run failed: {rb_preview}"
+    );
+
     Ok(CheckOutcome::Pass(
-        "MCP JSON-RPC 2024-11-05 & -32003 policy validators verified".to_string(),
+        "MCP JSON-RPC 2024-11-05, schema validator, -32003 precedence, and guap/rollback verified"
+            .to_string(),
     ))
 }
 
@@ -3208,36 +3466,74 @@ fn run_domain_malformed_mcp(
         mcp_spawn_args_and_env(fg.workspace, gac_tmp.as_ref().map(|t| t.path()));
     let env_refs: Vec<(&str, &str)> = envs_owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let mut mcp = McpSession::spawn(&bin, spawn_args, &env_refs)?;
-    mcp.initialize()?;
+    let init_resp = mcp.initialize()?;
+    assert_guap_rollback_capability(&init_resp, fg.name)?;
 
     // 1) Malformed JSON -> JSON-RPC -32700 Parse Error
     let parse_resp = mcp.send_raw_line_and_read("{bad json")?;
-    let parse_code = parse_resp.pointer("/error/code").and_then(Value::as_i64);
-    ensure!(
-        parse_code == Some(-32700),
-        "{} MCP server expected JSON-RPC -32700 parse error on malformed JSON, got: {parse_resp}",
-        fg.name
-    );
+    assert_jsonrpc_error_code(
+        &parse_resp,
+        PARSE_ERROR_CODE,
+        &format!("{} malformed JSON", fg.name),
+    )?;
 
     // 2) Non-object `arguments` on first read-only tool -> JSON-RPC -32602 Invalid Params
     let bad_resp = mcp.tools_call(ro.mcp_tool, json!("not_an_object"))?;
-    let bad_code = bad_resp.pointer("/error/code").and_then(Value::as_i64);
-    ensure!(
-        bad_code == Some(-32602),
-        "{} MCP tool '{}' expected JSON-RPC -32602 on non-object arguments, got: {bad_resp}",
-        fg.name,
-        ro.mcp_tool
-    );
+    assert_jsonrpc_error_code(
+        &bad_resp,
+        INVALID_PARAMS_CODE,
+        &format!("{} non-object arguments on '{}'", fg.name, ro.mcp_tool),
+    )?;
 
-    // 3) Unknown tool name -> JSON-RPC -32601 Method Not Found (or legacy isError=true strictly on android2rust)
+    // 3) Object-level schema-invalid arguments on first read-only tool -> JSON-RPC -32602
+    let bad_obj_args = match ro.mcp_args {
+        McpArgsKind::EmptyObject => json!({ "limit": 0 }),
+        McpArgsKind::Path => json!({ "path": 123 }),
+        McpArgsKind::Source => json!({ "source": 123 }),
+        McpArgsKind::SourcePath | McpArgsKind::ForensicsDiff => json!({ "source_path": 123 }),
+        McpArgsKind::HiveList => json!({ "hives": "bad" }),
+        McpArgsKind::SourceDirParent => json!({ "source_dir": 123 }),
+    };
+    let bad_obj_resp = mcp.tools_call(ro.mcp_tool, bad_obj_args)?;
+    assert_jsonrpc_error_code(
+        &bad_obj_resp,
+        INVALID_PARAMS_CODE,
+        &format!(
+            "{} object-level invalid schema on '{}'",
+            fg.name, ro.mcp_tool
+        ),
+    )?;
+
+    // 4) guap/rollback with malformed params under ReadOnlyOnly -> -32003 PolicyDenied precedence
+    let rb_resp = mcp.guap_rollback(json!({ "snapshot": "malformed", "dry_run": "bad" }))?;
+    assert_jsonrpc_error_code(
+        &rb_resp,
+        POLICY_DENIED_CODE,
+        &format!("{} guap/rollback under ReadOnlyOnly", fg.name),
+    )?;
+
+    // 5) Mutating tool with invalid/bogus params under ReadOnlyOnly -> -32003 precedes -32602
+    if let Some(spec) = fg.mutating_action {
+        let mut_bad =
+            mcp.tools_call(spec.tool_id, json!({ "__bogus_e2e": 1, "dry_run": "bad" }))?;
+        assert_jsonrpc_error_code(
+            &mut_bad,
+            POLICY_DENIED_CODE,
+            &format!(
+                "{} mutating '{}' -32003 precedence over -32602",
+                fg.name, spec.tool_id
+            ),
+        )?;
+    }
+
+    // 6) Unknown tool name -> JSON-RPC -32601 Method Not Found (or legacy isError=true strictly on android2rust)
     let unknown_resp = mcp.tools_call("__nonexistent_e2e_tool", json!({}))?;
     if unknown_resp.get("error").is_some() {
-        let unknown_code = unknown_resp.pointer("/error/code").and_then(Value::as_i64);
-        ensure!(
-            unknown_code == Some(-32601),
-            "{} MCP server expected JSON-RPC -32601 for unknown tool, got: {unknown_resp}",
-            fg.name
-        );
+        assert_jsonrpc_error_code(
+            &unknown_resp,
+            METHOD_NOT_FOUND_CODE,
+            &format!("{} unknown tool", fg.name),
+        )?;
     } else if fg.workspace == TargetWorkspace::Android2Rust {
         let is_err = unknown_resp
             .pointer("/result/isError")
@@ -3255,11 +3551,11 @@ fn run_domain_malformed_mcp(
         );
     }
 
-    // 4) Server remains responsive after malformed calls
+    // 7) Server remains responsive after malformed calls
     mcp.ping()?;
     let _ = mcp.close()?;
     Ok(CheckOutcome::Pass(format!(
-        "{} MCP rejected -32700 parse error, -32602 params on '{}', and unknown tool, and remained responsive",
+        "{} MCP rejected -32700 parse error, -32602 object schema on '{}', enforced -32003 precedence & guapRollback, and remained responsive",
         fg.name, ro.mcp_tool
     )))
 }
@@ -3663,12 +3959,113 @@ fn verify_suite_mutating_gate(
             );
             mcp.ping()?;
             let _ = mcp.close()?;
+
+            // Also verify --dry-run-only policy: schema-invalid dry_run=true -> -32602,
+            // malformed guap/rollback -> -32602, valid guap/rollback with dry_run=false -> -32003.
+            let mut dry_args: Vec<&str> = spawn_args.to_vec();
+            dry_args.push("--dry-run-only");
+            let mut dry_mcp = McpSession::spawn(&bin, &dry_args, &env_refs)?;
+            let dry_init = dry_mcp.initialize()?;
+            assert_guap_rollback_capability(&dry_init, fg.name)?;
+
+            let invalid_dry_args = build_invalid_mutating_args_for_schema(tool);
+            let invalid_dry_resp = dry_mcp.tools_call(spec.tool_id, invalid_dry_args)?;
+            assert_jsonrpc_error_code(
+                &invalid_dry_resp,
+                INVALID_PARAMS_CODE,
+                &format!(
+                    "{} --dry-run-only schema check on '{}'",
+                    fg.name, spec.tool_id
+                ),
+            )?;
+
+            let bad_rb = dry_mcp.guap_rollback(json!({ "snapshot": "malformed" }))?;
+            assert_jsonrpc_error_code(
+                &bad_rb,
+                INVALID_PARAMS_CODE,
+                &format!("{} --dry-run-only malformed guap/rollback", fg.name),
+            )?;
+
+            let live_rb_denied = dry_mcp.guap_rollback(json!({
+                "snapshot": {
+                    "snapshot_id": "e2e-rb-probe-1",
+                    "action": spec.tool_id,
+                    "target": "e2e-target",
+                    "captured_at_utc": "2026-12-01T00:00:00Z",
+                    "before_state": {},
+                    "restore_hint": "e2e probe",
+                    "restorable": true
+                },
+                "dry_run": false
+            }))?;
+            assert_jsonrpc_error_code(
+                &live_rb_denied,
+                POLICY_DENIED_CODE,
+                &format!("{} --dry-run-only guap/rollback dry_run=false", fg.name),
+            )?;
+
+            dry_mcp.ping()?;
+            let _ = dry_mcp.close()?;
             Ok(CheckOutcome::Pass(format!(
-                "MCP ReadOnlyOnly enforced JSON-RPC -32003 SAFETY REFUSAL on '{}'",
+                "MCP ReadOnlyOnly (-32003) & --dry-run-only schema (-32602) / guap/rollback gates verified on '{}'",
                 spec.tool_id
             )))
         }
     }
+}
+
+fn build_invalid_mutating_args_for_schema(tool: &Value) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("dry_run".to_string(), json!(true));
+    let schema = tool.get("inputSchema").unwrap_or(&Value::Null);
+    let has_required = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty());
+    let rejects_additional =
+        schema.get("additionalProperties").and_then(Value::as_bool) == Some(false);
+    if has_required || rejects_additional {
+        obj.insert("__bogus_e2e".to_string(), json!(1));
+        return Value::Object(obj);
+    }
+    if let Some(props) = schema.get("properties").and_then(Value::as_object) {
+        for (k, prop_schema) in props {
+            if matches!(k.as_str(), "dry_run" | "confirm_destructive") {
+                continue;
+            }
+            let bad_val = match prop_schema.get("type") {
+                Some(Value::String(s)) => match s.as_str() {
+                    "string" => json!(12345),
+                    "integer" | "number" => json!("not_a_number"),
+                    "boolean" => json!("not_a_bool"),
+                    "array" => json!("not_an_array"),
+                    "object" => json!("not_an_object"),
+                    _ => continue,
+                },
+                Some(Value::Array(arr)) => {
+                    let has = |t: &str| arr.iter().any(|v| v.as_str() == Some(t));
+                    if !has("boolean") {
+                        json!(false)
+                    } else if !has("object") {
+                        json!({})
+                    } else if !has("array") {
+                        json!([])
+                    } else if !has("integer") && !has("number") {
+                        json!(12345)
+                    } else if !has("string") {
+                        json!("__invalid_e2e_type")
+                    } else {
+                        continue;
+                    }
+                }
+                _ => continue,
+            };
+            obj.insert(k.clone(), bad_val);
+            return Value::Object(obj);
+        }
+    }
+    obj.insert("__bogus_e2e".to_string(), json!(1));
+    Value::Object(obj)
 }
 
 fn is_xml_ncname_char(b: u8) -> bool {
@@ -4801,7 +5198,8 @@ fn run_ecosystem_boundary(
                 Ok(m) => m,
                 Err(skip) => return Ok(skip),
             };
-            mcp.initialize()?;
+            let init_resp = mcp.initialize()?;
+            assert_guap_rollback_capability(&init_resp, fg.name)?;
             let sample_tool = match fg.workspace {
                 TargetWorkspace::Guap => "guap_find_tools",
                 TargetWorkspace::Robocopy2Rust => "robocopy2rust_presets",
@@ -4809,21 +5207,35 @@ fn run_ecosystem_boundary(
                 other => bail!("unexpected ecosystem workspace {other:?}"),
             };
             let bad_args = mcp.tools_call(sample_tool, json!("not_an_object"))?;
-            ensure!(
-                bad_args.pointer("/error/code").and_then(Value::as_i64) == Some(-32602),
-                "{} expected -32602 for non-object arguments on '{sample_tool}', got {bad_args}",
-                fg.name
-            );
+            assert_jsonrpc_error_code(
+                &bad_args,
+                INVALID_PARAMS_CODE,
+                &format!("{} non-object arguments on '{sample_tool}'", fg.name),
+            )?;
+            let (typed_tool, typed_bad_args) = match fg.workspace {
+                TargetWorkspace::Guap => ("guap_find_tools", json!({ "query": 123 })),
+                TargetWorkspace::Robocopy2Rust => {
+                    ("robocopy2rust_decode_exit_code", json!({ "code": "bad" }))
+                }
+                TargetWorkspace::Mail2Mail => ("mail2mail_sniff", json!({ "path": 123 })),
+                other => bail!("unexpected ecosystem workspace {other:?}"),
+            };
+            let bad_obj = mcp.tools_call(typed_tool, typed_bad_args)?;
+            assert_jsonrpc_error_code(
+                &bad_obj,
+                INVALID_PARAMS_CODE,
+                &format!("{} object-level invalid schema on '{typed_tool}'", fg.name),
+            )?;
             let unknown = mcp.tools_call("__nonexistent_e2e_tool", json!({}))?;
-            ensure!(
-                unknown.pointer("/error/code").and_then(Value::as_i64) == Some(-32601),
-                "{} expected -32601 for unknown tool, got {unknown}",
-                fg.name
-            );
+            assert_jsonrpc_error_code(
+                &unknown,
+                METHOD_NOT_FOUND_CODE,
+                &format!("{} unknown tool", fg.name),
+            )?;
             mcp.ping()?;
             let _ = mcp.close()?;
             Ok(CheckOutcome::Pass(format!(
-                "{} rejected -32602 bad args and -32601 unknown tool",
+                "{} rejected -32602 bad args (object & non-object), -32601 unknown tool, and advertised guapRollback",
                 fg.name
             )))
         }
@@ -4832,11 +5244,13 @@ fn run_ecosystem_boundary(
                 Ok(m) => m,
                 Err(skip) => return Ok(skip),
             };
-            mcp.initialize()?;
-            let (tool, args) = match fg.workspace {
+            let init_resp = mcp.initialize()?;
+            assert_guap_rollback_capability(&init_resp, fg.name)?;
+            let (tool, args, bad_prec_args) = match fg.workspace {
                 TargetWorkspace::Guap => (
                     "guap_call_readonly",
                     json!({ "tool": "sys2rust/service_set_start_mode" }),
+                    json!({ "tool": "sys2rust/service_set_start_mode", "arguments": { "__bogus_e2e": 1 } }),
                 ),
                 TargetWorkspace::Robocopy2Rust => (
                     "robocopy2rust_run",
@@ -4845,6 +5259,7 @@ fn run_ecosystem_boundary(
                         "source": "C:\\Src",
                         "destination": "D:\\Dst"
                     }),
+                    json!({ "source": 123, "dry_run": "bad" }),
                 ),
                 TargetWorkspace::Mail2Mail => {
                     let eml_path = cfg.fixtures.mail_dir.join("sample_attachment.eml");
@@ -4855,20 +5270,105 @@ fn run_ecosystem_boundary(
                             "source": eml_path.display().to_string(),
                             "destination": out_dir.display().to_string()
                         }),
+                        json!({ "__bogus_e2e": 1, "dry_run": "bad" }),
                     )
                 }
                 other => bail!("unexpected ecosystem workspace {other:?}"),
             };
             let resp = mcp.tools_call(tool, args)?;
-            ensure!(
-                resp.pointer("/error/code").and_then(Value::as_i64) == Some(-32003),
-                "{} expected JSON-RPC -32003 SAFETY REFUSAL on '{tool}', got {resp}",
-                fg.name
-            );
+            assert_jsonrpc_error_code(
+                &resp,
+                POLICY_DENIED_CODE,
+                &format!("{} ReadOnlyOnly on '{tool}'", fg.name),
+            )?;
+            let prec_resp = mcp.tools_call(tool, bad_prec_args)?;
+            assert_jsonrpc_error_code(
+                &prec_resp,
+                POLICY_DENIED_CODE,
+                &format!("{} -32003 precedence over -32602 on '{tool}'", fg.name),
+            )?;
+            let rb_denied = mcp.guap_rollback(json!({ "snapshot": "bad", "dry_run": "bad" }))?;
+            assert_jsonrpc_error_code(
+                &rb_denied,
+                POLICY_DENIED_CODE,
+                &format!("{} guap/rollback under ReadOnlyOnly", fg.name),
+            )?;
             mcp.ping()?;
             let _ = mcp.close()?;
+
+            if matches!(
+                fg.workspace,
+                TargetWorkspace::Robocopy2Rust | TargetWorkspace::Mail2Mail
+            ) {
+                let mut dry_mcp = match fg.workspace {
+                    TargetWorkspace::Robocopy2Rust => {
+                        let bin =
+                            match require_domain_binary(TargetWorkspace::Robocopy2Rust, session)? {
+                                Ok(b) => b,
+                                Err(skip) => return Ok(skip),
+                            };
+                        McpSession::spawn(&bin, &["mcp", "--dry-run-only"], &[])?
+                    }
+                    TargetWorkspace::Mail2Mail => {
+                        let py = find_python_exe().context("python missing")?;
+                        let script = session
+                            .workspace_dir(TargetWorkspace::Mail2Mail)
+                            .join("mail2mcp.py");
+                        let script_str = script.display().to_string();
+                        McpSession::spawn(
+                            Path::new(&py),
+                            &[script_str.as_str(), "--dry-run-only"],
+                            &[],
+                        )?
+                    }
+                    _ => unreachable!(),
+                };
+                let dry_init = dry_mcp.initialize()?;
+                assert_guap_rollback_capability(&dry_init, fg.name)?;
+
+                let bad_dry_resp =
+                    dry_mcp.tools_call(tool, json!({ "source": 123, "dry_run": true }))?;
+                assert_jsonrpc_error_code(
+                    &bad_dry_resp,
+                    INVALID_PARAMS_CODE,
+                    &format!("{} --dry-run-only schema on '{tool}'", fg.name),
+                )?;
+
+                let bad_rb = dry_mcp.guap_rollback(json!({ "snapshot": "malformed" }))?;
+                assert_jsonrpc_error_code(
+                    &bad_rb,
+                    INVALID_PARAMS_CODE,
+                    &format!("{} --dry-run-only malformed guap/rollback", fg.name),
+                )?;
+
+                let rb_action = if fg.workspace == TargetWorkspace::Robocopy2Rust {
+                    "robocopy2rust_profiles"
+                } else {
+                    "mail2mail_convert"
+                };
+                let live_rb_denied = dry_mcp.guap_rollback(json!({
+                    "snapshot": {
+                        "snapshot_id": "e2e-eco-rb-1",
+                        "action": rb_action,
+                        "target": "e2e-target",
+                        "captured_at_utc": "2026-12-01T00:00:00Z",
+                        "before_state": {},
+                        "restore_hint": "e2e probe",
+                        "restorable": true
+                    },
+                    "dry_run": false
+                }))?;
+                assert_jsonrpc_error_code(
+                    &live_rb_denied,
+                    POLICY_DENIED_CODE,
+                    &format!("{} --dry-run-only guap/rollback dry_run=false", fg.name),
+                )?;
+                dry_mcp.ping()?;
+                let _ = dry_mcp.close()?;
+            }
+
             Ok(CheckOutcome::Pass(format!(
-                "{} enforced ReadOnlyOnly -32003 SAFETY REFUSAL on '{tool}'",
+                "{} enforced -32003 precedence, guap/rollback, and --dry-run-only gates on '{tool}'",
                 fg.name
             )))
         }
@@ -4905,7 +5405,22 @@ fn run_ecosystem_tier3_guap(session: &mut WorkspaceSession) -> anyhow::Result<Ch
     verify_csv_formula_neutralization_min_rows(csv_out.stdout.as_bytes(), &[], 10)?;
 
     let mut mcp = McpSession::spawn(&bin, &["--offline", "--state-dir", &state_str, "mcp"], &[])?;
-    mcp.initialize()?;
+    let init_resp = mcp.initialize()?;
+    assert_guap_rollback_capability(&init_resp, "guap")?;
+
+    let found_avail = mcp.tools_call(
+        "guap_find_tools",
+        json!({ "query": "process", "available_only": true }),
+    )?;
+    let _ = assert_tool_call_ok(&found_avail, "guap_find_tools")?;
+
+    let bad_stage = mcp.tools_call("guap_stage_fix", json!({ "tool": 123 }))?;
+    assert_jsonrpc_error_code(
+        &bad_stage,
+        INVALID_PARAMS_CODE,
+        "guap_stage_fix invalid schema",
+    )?;
+
     let preview = mcp.tools_call(
         "guap_stage_fix",
         json!({
@@ -4938,9 +5453,192 @@ fn run_ecosystem_tier3_guap(session: &mut WorkspaceSession) -> anyhow::Result<Ch
         staged_val.get("staged").and_then(Value::as_bool) == Some(true),
         "guap_stage_fix expected staged=true, got {staged_val}"
     );
+    let staged_card_id = staged_val
+        .pointer("/card/card_id")
+        .or_else(|| staged_val.get("card_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("card-nonexistent")
+        .to_string();
     let _ = mcp.close()?;
+
+    // Verify usb-forensics MCP & CLI rollback lockout
+    let mut usb_mcp = McpSession::spawn(
+        &bin,
+        &[
+            "--offline",
+            "--state-dir",
+            &state_str,
+            "--profile",
+            "usb-forensics",
+            "mcp",
+        ],
+        &[],
+    )?;
+    let usb_init = usb_mcp.initialize()?;
+    assert_guap_rollback_capability(&usb_init, "guap usb-forensics")?;
+    let usb_stage = usb_mcp.tools_call(
+        "guap_stage_fix",
+        json!({
+            "tool": "sys2rust/service_set_start_mode",
+            "arguments": { "target": "Fax" },
+            "rationale": "usb lockout check"
+        }),
+    )?;
+    assert_jsonrpc_error_code(
+        &usb_stage,
+        POLICY_DENIED_CODE,
+        "guap usb-forensics guap_stage_fix",
+    )?;
+    let usb_rb = usb_mcp.guap_rollback(json!({ "snapshot": "malformed" }))?;
+    assert_jsonrpc_error_code(
+        &usb_rb,
+        POLICY_DENIED_CODE,
+        "guap usb-forensics guap/rollback",
+    )?;
+    let usb_ro_mut = usb_mcp.tools_call(
+        "guap_call_readonly",
+        json!({ "tool": "sys2rust/service_set_start_mode" }),
+    )?;
+    assert_jsonrpc_error_code(
+        &usb_ro_mut,
+        POLICY_DENIED_CODE,
+        "guap usb-forensics guap_call_readonly mutating",
+    )?;
+    let _ = usb_mcp.close()?;
+
+    let usb_cli_rb = session
+        .run_cli(
+            TargetWorkspace::Guap,
+            &[
+                "--offline",
+                "--state-dir",
+                &state_str,
+                "--profile",
+                "usb-forensics",
+                "approvals",
+                "rollback",
+                &staged_card_id,
+                "--json",
+            ],
+        )?
+        .context("guap binary missing")?;
+    assert_not_clap_usage_error("guap usb-forensics approvals rollback", &usb_cli_rb)?;
+    ensure!(
+        !usb_cli_rb.success(),
+        "guap --profile usb-forensics approvals rollback unexpectedly succeeded"
+    );
+
+    // Non-offline bridge pre-spawn -32602 check (when any Ready suite is discovered under guap_root)
+    let live_state_str = tmp.path().join("live_state").display().to_string();
+    let root_str = session.guap_root.display().to_string();
+    let mut live_mcp = McpSession::spawn(
+        &bin,
+        &[
+            "--workspace-root",
+            &root_str,
+            "--state-dir",
+            &live_state_str,
+            "mcp",
+        ],
+        &[],
+    )?;
+    live_mcp.initialize()?;
+    let host_resp = live_mcp.tools_call("guap_host_summary", json!({}))?;
+    let host_txt = assert_tool_call_ok(&host_resp, "guap_host_summary")?;
+    let host_val: Value = serde_json::from_str(&host_txt)?;
+    let ready_suites = host_val
+        .pointer("/host/discovered_suites_ready")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let ready_probe = live_mcp.tools_call(
+        "guap_find_tools",
+        json!({ "query": "decode", "suite": "robocopy2rust", "available_only": true, "limit": 5 }),
+    )?;
+    let ready_txt = assert_tool_call_ok(&ready_probe, "guap_find_tools")?;
+    let ready_val: Value = serde_json::from_str(&ready_txt)?;
+    let robo_mcp_name = if cfg!(windows) {
+        "robocopy2rust-mcp.exe"
+    } else {
+        "robocopy2rust-mcp"
+    };
+    let robo_mcp_exists = session
+        .guap_root
+        .join("robocopy2rust/target/debug")
+        .join(robo_mcp_name)
+        .is_file()
+        || session
+            .guap_root
+            .join("robocopy2rust/target/release")
+            .join(robo_mcp_name)
+            .is_file();
+    if ready_suites > 0 && robo_mcp_exists {
+        let tools_arr = ready_val
+            .get("tools")
+            .or_else(|| ready_val.get("matches"))
+            .and_then(Value::as_array);
+        let has_ready_robo = tools_arr.is_some_and(|arr| {
+            arr.iter().any(|m| {
+                m.get("qualified_id")
+                    .or_else(|| m.get("tool"))
+                    .and_then(Value::as_str)
+                    == Some("robocopy2rust/robocopy2rust_decode_exit_code")
+                    || m.get("suite_id").and_then(Value::as_str) == Some("robocopy2rust")
+            })
+        });
+        if has_ready_robo {
+            let pre_ro = live_mcp.tools_call(
+                "guap_call_readonly",
+                json!({
+                    "tool": "robocopy2rust/robocopy2rust_decode_exit_code",
+                    "arguments": { "code": "bad" }
+                }),
+            )?;
+            assert_jsonrpc_error_code(
+                &pre_ro,
+                INVALID_PARAMS_CODE,
+                "guap bridge pre-spawn -32602 on robocopy2rust_decode_exit_code",
+            )?;
+            let pre_mut = live_mcp.tools_call(
+                "guap_stage_fix",
+                json!({
+                    "tool": "robocopy2rust/robocopy2rust_run",
+                    "arguments": { "source": 123 },
+                    "rationale": "pre-spawn schema check"
+                }),
+            )?;
+            assert_jsonrpc_error_code(
+                &pre_mut,
+                INVALID_PARAMS_CODE,
+                "guap bridge pre-spawn -32602 on robocopy2rust_run",
+            )?;
+        }
+    }
+    let _ = live_mcp.close()?;
+
+    let missing_rb_cli = session
+        .run_cli(
+            TargetWorkspace::Guap,
+            &[
+                "--offline",
+                "--state-dir",
+                &state_str,
+                "approvals",
+                "rollback",
+                "nonexistent-card-e2e",
+                "--dry-run",
+                "--json",
+            ],
+        )?
+        .context("guap binary missing")?;
+    assert_not_clap_usage_error("guap approvals rollback nonexistent", &missing_rb_cli)?;
+    ensure!(
+        !missing_rb_cli.success(),
+        "guap approvals rollback on nonexistent card unexpectedly succeeded"
+    );
+
     Ok(CheckOutcome::Pass(
-        "T3-35 guap neutralized suites CSV + guap_stage_fix dry_run & staging verified".to_string(),
+        "T3-35 guap neutralized suites CSV + guap_stage_fix + usb-forensics lockout + approvals rollback CLI verified"
+            .to_string(),
     ))
 }
 
@@ -5597,5 +6295,61 @@ pub/* outer /* inner */ */enum CellValue {}
         );
         assert_eq!(ads["file_path"], "host.txt");
         assert_eq!(ads["stream_name"], "Zone.Identifier");
+    }
+
+    #[test]
+    fn test_build_invalid_mutating_args_for_schema_union_types_and_robocopy_run() {
+        let union_str_int = json!({
+            "name": "union_probe",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "val": { "type": ["string", "integer"] }
+                }
+            }
+        });
+        let args_union = build_invalid_mutating_args_for_schema(&union_str_int);
+        assert!(
+            guap_mcp::validate_against_schema(&union_str_int["inputSchema"], &args_union).is_err(),
+            "union [string, integer] must fail validation, got {args_union}"
+        );
+
+        let union_most = json!({
+            "name": "union_most_probe",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "val": { "type": ["boolean", "object", "array", "number"] }
+                }
+            }
+        });
+        let args_most = build_invalid_mutating_args_for_schema(&union_most);
+        assert!(
+            guap_mcp::validate_against_schema(&union_most["inputSchema"], &args_most).is_err(),
+            "union [boolean, object, array, number] must fail validation, got {args_most}"
+        );
+
+        let real_robocopy_run = json!({
+            "name": "robocopy2rust_run",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job": { "type": "object" },
+                    "command": { "type": "string" },
+                    "source": { "type": "string" },
+                    "destination": { "type": "string" },
+                    "preset": { "type": "string" },
+                    "file_specs": { "type": "array", "items": { "type": "string" } },
+                    "dry_run": { "type": "boolean" },
+                    "confirm_destructive": { "type": "boolean" }
+                }
+            }
+        });
+        let args_robo = build_invalid_mutating_args_for_schema(&real_robocopy_run);
+        assert!(
+            guap_mcp::validate_against_schema(&real_robocopy_run["inputSchema"], &args_robo)
+                .is_err(),
+            "real robocopy2rust_run schema must reject generated invalid args, got {args_robo}"
+        );
     }
 }

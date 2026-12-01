@@ -1,5 +1,8 @@
 # `guap-e2e` — Unified 4-Tier E2E Test Harness, Synthetic Fixtures & R4 Compliance Scanner
 
+> [!WARNING]
+> **Status: Active Development — Not Ready for Public Use.** GUAP and `guap-e2e` are currently under active development; APIs, CLI flags, profiles, and packaging formats are subject to change and are not yet ready for production or public use.
+
 Part of the **GUAP** Ecosystem (`guap.ca`) • [**Ecosystem Hub: https://guap.ca**](https://guap.ca) • [**Project Wiki**](https://github.com/adpaolucci/guap-e2e/wiki)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
@@ -93,6 +96,16 @@ cargo test --offline -p e2e-r4 -- --skip live_guap_workspace_compliance_scan
 # Live cross-workspace E2E & compliance tests (across all 13 public GUAP code workspaces)
 cargo test --offline --workspace
 ```
+
+---
+
+## Roadmap: Live-Host & USB-Forensics Verification (Planned)
+
+See the flagship [GUAP Roadmap](https://github.com/adpaolucci/guap/blob/main/ROADMAP.md) for the full Dual-Mode schedule. Planned `guap-e2e` Tier-4 verification additions:
+
+- **Catalog Parity Across Target Modes:** Validate `target_mode` (`live-host` | `offline-artifact` | `dual`) registration across all `326` MCP tools and `10` domain suites.
+- **Read-Only Refusal (`-32003`) Enforcement:** Verify all mutating tools fail closed with JSON-RPC `-32003` when executed under `--profile usb-forensics`.
+- **Zero-Write Evidence Integrity:** Confirm block-level evidence image checksums remain unchanged before and after `usb_offline_triage` runs, alongside explicit `VOLUME_ENCRYPTED`, `HIBERNATION_ACTIVE`, and `LIVE_ONLY_SKIPPED` handling.
 
 ---
 

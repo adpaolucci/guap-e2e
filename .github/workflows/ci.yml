@@ -79,6 +79,20 @@ jobs:
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+    - name: Checkout pinned shared guap-kit workspace
+      shell: bash
+      run: |
+        KIT_REV="$(tr -d '[:space:]' < .guap-kit-rev)"
+        if [[ ! "$KIT_REV" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::Invalid .guap-kit-rev '$KIT_REV'. Expected 40-char lowercase commit SHA."
+          exit 1
+        fi
+        rm -rf ../guap-kit
+        git init ../guap-kit
+        git -C ../guap-kit remote add origin https://github.com/adpaolucci/guap-kit.git
+        git -C ../guap-kit fetch --depth 1 origin "$KIT_REV"
+        git -C ../guap-kit checkout --detach FETCH_HEAD
+
     - name: Set up Rust
       uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 

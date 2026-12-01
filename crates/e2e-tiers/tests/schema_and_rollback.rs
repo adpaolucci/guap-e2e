@@ -9,7 +9,8 @@ use guap_table::shell::{
     RollbackContract, SuiteWorkbenchHost, UiPolicyPosture,
 };
 use guap_table::{
-    ColumnDef, ColumnType, GuapQuery, Row, TableData, TableSchema, TableSnapshot, TargetEnvironment,
+    CellValue, ColumnDef, ColumnType, GuapQuery, InMemoryTableProvider, Row, TableData, TableError,
+    TableProvider, TableQuery, TableSchema, TableSnapshot, TargetEnvironment,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -440,4 +441,177 @@ fn suite_workbench_host_default_hooks_and_shell_undo_guards() {
         card_id: "card-1".to_string(),
     });
     assert_eq!(shell.approval_cards[0].status, ApprovalStatus::RolledBack);
+}
+
+struct MutatingProbeTable {
+    inner: InMemoryTableProvider,
+}
+
+impl TableProvider for MutatingProbeTable {
+    fn tool_id(&self) -> &'static str {
+        "mutating_probe_table"
+    }
+
+    fn description(&self) -> &'static str {
+        "Mutating synthetic table provider for schema/policy precedence checks"
+    }
+
+    fn schema(&self) -> TableSchema {
+        self.inner.schema()
+    }
+
+    fn is_read_only(&self) -> bool {
+        false
+    }
+
+    fn query(&self, req: &TableQuery) -> Result<TableData, TableError> {
+        self.inner.query(req)
+    }
+}
+
+#[test]
+fn table_provider_schema_parity_and_32003_precedence() {
+    let ro_schema = TableSchema::new(
+        "ro_probe_table",
+        "ReadOnly Probe",
+        vec![
+            ColumnDef::new("pid", "PID", ColumnType::Uint),
+            ColumnDef::new("name", "Name", ColumnType::Text),
+        ],
+    );
+    let ro_provider = Arc::new(InMemoryTableProvider::new(
+        "ro_probe_table",
+        "ReadOnly Probe",
+        ro_schema,
+        vec![
+            Row::new(1, vec![CellValue::Uint(10), CellValue::Text("a".into())]),
+            Row::new(2, vec![CellValue::Uint(20), CellValue::Text("b".into())]),
+        ],
+    ));
+
+    let mut_schema = TableSchema::new(
+        "mutating_probe_table",
+        "Mutating Probe",
+        vec![ColumnDef::new("id", "ID", ColumnType::Uint)],
+    );
+    let mut_provider = Arc::new(MutatingProbeTable {
+        inner: InMemoryTableProvider::new(
+            "mutating_probe_table",
+            "Mutating Probe",
+            mut_schema,
+            vec![Row::new(1, vec![CellValue::Uint(99)])],
+        ),
+    });
+
+    let mut reg = McpServerRegistry::new(PolicyMode::ReadOnlyOnly);
+    reg.register_table(ro_provider);
+    reg.register_table(mut_provider);
+
+    // 1. tools/list advertises sort union ["string", "array"] and additionalProperties: false
+    let list_resp = reg
+        .handle_jsonrpc_request(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+        .unwrap();
+    let tools = list_resp["result"]["tools"].as_array().unwrap();
+    let ro_tool = tools
+        .iter()
+        .find(|t| t["name"] == "ro_probe_table")
+        .unwrap();
+    assert_eq!(
+        ro_tool["inputSchema"]["properties"]["sort"]["type"],
+        json!(["string", "array"])
+    );
+    assert_eq!(ro_tool["inputSchema"]["additionalProperties"], json!(false));
+
+    // 2. Both string sort and array sort succeed
+    let str_sort = reg
+        .handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "ro_probe_table", "arguments": { "sort": "pid:desc" } }
+        }))
+        .unwrap();
+    assert_eq!(str_sort["result"]["isError"], json!(false));
+    let str_payload: Value =
+        serde_json::from_str(str_sort["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(str_payload["rows"][0]["pid"], json!(20));
+
+    let arr_sort = reg
+        .handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "ro_probe_table",
+                "arguments": { "sort": [{ "column": "pid", "direction": "desc" }] }
+            }
+        }))
+        .unwrap();
+    assert_eq!(arr_sort["result"]["isError"], json!(false));
+    let arr_payload: Value =
+        serde_json::from_str(arr_sort["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(arr_payload["rows"][0]["pid"], json!(20));
+
+    // 3. Invalid payloads return -32602
+    for (idx, bad_args) in [
+        json!({ "bogus": 1 }),
+        json!({ "dry_run": false }),
+        json!({ "sort": 123 }),
+        json!({ "columns": ["nonexistent_col"] }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let err = reg
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 10 + idx as i64,
+                "method": "tools/call",
+                "params": { "name": "ro_probe_table", "arguments": bad_args }
+            }))
+            .unwrap();
+        assert_eq!(err["error"]["code"], json!(JsonRpcError::INVALID_PARAMS));
+    }
+
+    // 4. -32003 takes precedence over -32602 under ReadOnlyOnly and DryRunOnly
+    let mut_ro = reg
+        .handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": { "name": "mutating_probe_table", "arguments": { "bogus": 1 } }
+        }))
+        .unwrap();
+    assert_eq!(mut_ro["error"]["code"], json!(JsonRpcError::POLICY_DENIED));
+
+    reg.set_policy(PolicyMode::DryRunOnly);
+    let mut_dry_only = reg
+        .handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "tools/call",
+            "params": { "name": "mutating_probe_table", "arguments": { "bogus": 1 } }
+        }))
+        .unwrap();
+    assert_eq!(
+        mut_dry_only["error"]["code"],
+        json!(JsonRpcError::POLICY_DENIED)
+    );
+
+    reg.set_policy(PolicyMode::AllowMutating);
+    let mut_confirmed_bogus = reg
+        .handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "tools/call",
+            "params": {
+                "name": "mutating_probe_table",
+                "arguments": { "bogus": 1, "confirm_destructive": true }
+            }
+        }))
+        .unwrap();
+    assert_eq!(
+        mut_confirmed_bogus["error"]["code"],
+        json!(JsonRpcError::INVALID_PARAMS)
+    );
 }

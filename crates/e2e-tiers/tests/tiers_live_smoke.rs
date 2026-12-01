@@ -33,11 +33,11 @@ fn newest_source_mtime(dir: &Path) -> Option<SystemTime> {
     newest
 }
 
-fn is_binary_fresh_for_workspace(root: &Path, ws: TargetWorkspace, bin: &Path) -> bool {
+fn is_ws_binary_fresh(root: &Path, ws_dir: &Path, bin: &Path) -> bool {
     let Ok(bin_mtime) = std::fs::metadata(bin).and_then(|m| m.modified()) else {
         return false;
     };
-    let ws_crates = root.join(ws.dir_name()).join("crates");
+    let ws_crates = ws_dir.join("crates");
     if let Some(src_mtime) = newest_source_mtime(&ws_crates)
         && src_mtime > bin_mtime
     {
@@ -52,6 +52,10 @@ fn is_binary_fresh_for_workspace(root: &Path, ws: TargetWorkspace, bin: &Path) -
     true
 }
 
+fn is_binary_fresh_for_workspace(root: &Path, ws: TargetWorkspace, bin: &Path) -> bool {
+    is_ws_binary_fresh(root, &root.join(ws.dir_name()), bin)
+}
+
 fn guap_root() -> PathBuf {
     if let Some(env_root) = std::env::var_os("GUAP_ROOT") {
         return PathBuf::from(env_root);
@@ -64,20 +68,20 @@ fn guap_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn find_or_build_binary(ws_dir: &Path, bin_name: &str, pkg: &str) -> PathBuf {
+fn find_or_build_binary(root: &Path, ws_dir: &Path, bin_name: &str, pkg: &str) -> PathBuf {
     let suffix = if cfg!(windows) { ".exe" } else { "" };
     let debug = ws_dir
         .join("target")
         .join("debug")
         .join(format!("{bin_name}{suffix}"));
-    if debug.is_file() {
+    if debug.is_file() && is_ws_binary_fresh(root, ws_dir, &debug) {
         return debug;
     }
     let release = ws_dir
         .join("target")
         .join("release")
         .join(format!("{bin_name}{suffix}"));
-    if release.is_file() {
+    if release.is_file() && is_ws_binary_fresh(root, ws_dir, &release) {
         return release;
     }
     let out = Command::new("cargo")
@@ -229,7 +233,7 @@ fn appliance_and_robocopy_live_smoke() {
     }
 
     // 1) robocopy2rust CLI mcp --tools + live MCP JSON-RPC contract
-    let robo_bin = find_or_build_binary(&robo_dir, "robocopy2rust", "robocopy2rust-cli");
+    let robo_bin = find_or_build_binary(&root, &robo_dir, "robocopy2rust", "robocopy2rust-cli");
     let robo_tools_out = Command::new(&robo_bin)
         .args(["mcp", "--tools"])
         .output()
@@ -291,7 +295,7 @@ fn appliance_and_robocopy_live_smoke() {
     robo_mcp.close().unwrap();
 
     // 2) guap appliance CLI + CSV/Merkle + compact 6-meta-tool MCP + portable bundle round-trip
-    let guap_bin = find_or_build_binary(&guap_dir, "guap", "guap-cli");
+    let guap_bin = find_or_build_binary(&root, &guap_dir, "guap", "guap-cli");
     let state_tmp = TempDir::new().unwrap();
     let state_dir = state_tmp.path().join("state");
     let state_str = state_dir.display().to_string();
@@ -516,7 +520,7 @@ fn all_suites_mcp_annotations_and_jsonrpc_contract() {
     } in specs
     {
         let ws_dir = root.join(dir_name);
-        let bin = find_or_build_binary(&ws_dir, bin_name, pkg_name);
+        let bin = find_or_build_binary(&root, &ws_dir, bin_name, pkg_name);
         let mut sess = McpSession::spawn(&bin, extra_args, &[]).unwrap();
         sess.initialize().unwrap();
 

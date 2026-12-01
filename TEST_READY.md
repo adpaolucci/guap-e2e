@@ -1,10 +1,10 @@
 # TEST_READY — GUAP Rust Production Suites (Phases 0–4)
 
 - **Status**: PASS (M6 GATE GREEN)
-- **Generated At**: `2026-11-27T15:45:21Z`
+- **Generated At**: `2026-12-01T16:38:16Z`
 - **Target Workspace Filter**: `all`
 - **GUAP Root**: `..`
-- **Catalog Coverage Target**: `31` feature groups, `227` discrete items
+- **Catalog Coverage Target**: `34` feature groups, `236` discrete items
 
 ## Synthetic Fixtures
 
@@ -62,14 +62,14 @@
 
 ## 4-Tier Opaque-Box E2E Verification
 
-- **Totals**: `360` passed / `360` total (`0` failed, `0` skipped)
+- **Totals**: `396` passed / `396` total (`0` failed, `0` skipped)
 
 | Tier | Total | Passed | Failed | Skipped |
 |---|---:|---:|---:|---:|
-| Tier1 | 155 | 155 | 0 | 0 |
-| Tier2 | 155 | 155 | 0 | 0 |
-| Tier3 | 34 | 34 | 0 | 0 |
-| Tier4 | 16 | 16 | 0 | 0 |
+| Tier1 | 170 | 170 | 0 | 0 |
+| Tier2 | 170 | 170 | 0 | 0 |
+| Tier3 | 37 | 37 | 0 | 0 |
+| Tier4 | 19 | 19 | 0 | 0 |
 
 ### Breakdown by Workspace
 
@@ -80,16 +80,19 @@
 | `chrome2rust` | 13 | 13 | 0 | 0 |
 | `forensics2rust` | 70 | 70 | 0 | 0 |
 | `fs2rust` | 34 | 34 | 0 | 0 |
+| `guap` | 12 | 12 | 0 | 0 |
 | `guap-kit` | 59 | 59 | 0 | 0 |
+| `mail2mail` | 12 | 12 | 0 | 0 |
 | `mail2rust` | 12 | 12 | 0 | 0 |
 | `net2rust` | 58 | 58 | 0 | 0 |
+| `robocopy2rust` | 12 | 12 | 0 | 0 |
 | `sys2rust` | 46 | 46 | 0 | 0 |
 | `winctl2rust` | 46 | 46 | 0 | 0 |
 
 ## Automated R4 Exclusion & Prohibition Compliance
 
 - **Result**: `PASS (0 violations)`
-- **Files Scanned** (source + binaries): `1665`
+- **Files Scanned** (source + binaries): `1748`
 - **Crates Scanned**: `200`
 - **Violations**: `0`
 - **Baseline Notes**:

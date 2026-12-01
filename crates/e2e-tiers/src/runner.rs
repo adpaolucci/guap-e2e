@@ -921,7 +921,7 @@ fn run_guap_kit_boundary(
                 "guap-export",
                 "--test",
                 "export_and_merkle",
-                "markdown_escapes_pipes_and_newlines",
+                "markdown_escapes_pipes",
             ],
             1,
         ),
@@ -2016,7 +2016,20 @@ fn run_domain_cargo_check_test(
         .join(fg.domain_crate)
         .join("Cargo.toml");
     let pkg_args: Vec<&str> = if crate_toml.is_file() {
-        vec!["test", "--offline", "-p", fg.domain_crate]
+        let needs_test_support = fg.domain_crate == "winctl2rust-cmd"
+            && std::fs::read_to_string(&crate_toml).is_ok_and(|s| s.contains("test-support"));
+        if needs_test_support {
+            vec![
+                "test",
+                "--offline",
+                "-p",
+                fg.domain_crate,
+                "--features",
+                "test-support",
+            ]
+        } else {
+            vec!["test", "--offline", "-p", fg.domain_crate]
+        }
     } else {
         vec!["test", "--offline", "--workspace"]
     };
@@ -4134,8 +4147,21 @@ fn run_ecosystem_manifest_check(
             .join(fg.domain_crate)
             .join("Cargo.toml");
         if crate_toml.is_file() {
-            let out =
-                session.run_cargo_cached(&ws_dir, &["test", "--offline", "-p", fg.domain_crate])?;
+            let needs_test_support = fg.domain_crate == "winctl2rust-cmd"
+                && std::fs::read_to_string(&crate_toml).is_ok_and(|s| s.contains("test-support"));
+            let test_args: Vec<&str> = if needs_test_support {
+                vec![
+                    "test",
+                    "--offline",
+                    "-p",
+                    fg.domain_crate,
+                    "--features",
+                    "test-support",
+                ]
+            } else {
+                vec!["test", "--offline", "-p", fg.domain_crate]
+            };
+            let out = session.run_cargo_cached(&ws_dir, &test_args)?;
             ensure!(
                 out.success(),
                 "{} cargo test --offline -p {} failed: {}",

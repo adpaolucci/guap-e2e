@@ -146,7 +146,14 @@ impl WorkspaceSession {
     }
 
     pub fn workspace_dir(&self, ws: TargetWorkspace) -> PathBuf {
-        self.guap_root.join(ws.dir_name())
+        let primary = self.guap_root.join(ws.dir_name());
+        if ws == TargetWorkspace::Mail2Mail && !primary.join("pyproject.toml").is_file() {
+            let alt = self.guap_root.join("all2pst");
+            if alt.join("pyproject.toml").is_file() {
+                return alt;
+            }
+        }
+        primary
     }
 
     pub fn is_workspace_present(&self, ws: TargetWorkspace) -> bool {

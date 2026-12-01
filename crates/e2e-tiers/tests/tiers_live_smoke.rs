@@ -1081,3 +1081,346 @@ fn tamper_out_or_err(out: &std::process::Output) -> Vec<u8> {
         out.stderr.clone()
     }
 }
+
+#[test]
+fn guap_bridge_runtime_errors_and_conditional_write_parity() {
+    let root = guap_root();
+    for dir in [
+        "guap",
+        "sys2rust",
+        "net2rust",
+        "winctl2rust",
+        "fs2rust",
+        "forensics2rust",
+        "chrome2rust",
+        "mail2rust",
+        "android2rust",
+    ] {
+        if !root.join(dir).join("Cargo.toml").is_file() {
+            eprintln!(
+                "Skipping guap_bridge_runtime_errors_and_conditional_write_parity: missing {dir}"
+            );
+            return;
+        }
+    }
+
+    let guap_mcp_bin = find_or_build_binary(&root, &root.join("guap"), "guap-mcp", "guap-cli");
+    let sys_bin = find_or_build_binary(
+        &root,
+        &root.join("sys2rust"),
+        "sys2rust-mcp",
+        "sys2rust-mcp",
+    );
+    let net_bin = find_or_build_binary(
+        &root,
+        &root.join("net2rust"),
+        "net2rust-mcp",
+        "net2rust-mcp",
+    );
+    let winctl_bin = find_or_build_binary(
+        &root,
+        &root.join("winctl2rust"),
+        "winctl2rust-mcp",
+        "winctl2rust-mcp",
+    );
+    let fs_bin = find_or_build_binary(&root, &root.join("fs2rust"), "fs2rust-mcp", "fs2rust-mcp");
+    let forensics_bin = find_or_build_binary(
+        &root,
+        &root.join("forensics2rust"),
+        "forensics2rust",
+        "forensics2rust-cli",
+    );
+    let chrome_bin = find_or_build_binary(
+        &root,
+        &root.join("chrome2rust"),
+        "chrome2rust-mcp",
+        "chrome2rust-mcp",
+    );
+    let mail_bin = find_or_build_binary(
+        &root,
+        &root.join("mail2rust"),
+        "mail2rust-mcp",
+        "mail2rust-mcp",
+    );
+    let android_bin = find_or_build_binary(
+        &root,
+        &root.join("android2rust"),
+        "android2rust-mcp",
+        "android2rust-mcp",
+    );
+
+    let tmp = TempDir::new().unwrap();
+    let state_dir = tmp.path().join("state");
+    let probe_dir = tmp.path().join("probe_dir");
+    std::fs::create_dir_all(&probe_dir).unwrap();
+    let probe_mbox = tmp.path().join("probe.mbox");
+    std::fs::write(
+        &probe_mbox,
+        b"From test@example.com Mon Jan 01 00:00:00 2024\nSubject: Probe\n\nBody\n",
+    )
+    .unwrap();
+    let out_file = tmp.path().join("out.dat").display().to_string();
+    let out_dir = tmp.path().join("out_dir").display().to_string();
+    let probe_dir_str = probe_dir.display().to_string();
+    let probe_mbox_str = probe_mbox.display().to_string();
+
+    let root_str = root.display().to_string();
+    let state_str = state_dir.display().to_string();
+
+    let mut guap_mcp = McpSession::spawn(
+        &guap_mcp_bin,
+        &["--workspace-root", &root_str, "--state-dir", &state_str],
+        &[],
+    )
+    .unwrap();
+    guap_mcp.initialize().unwrap();
+
+    // 1. Runtime filter/sort -32602 parity across TableProvider suites & forensics2rust/srum.db
+    struct RuntimeErrorCase<'a> {
+        bin: &'a Path,
+        extra_args: &'a [&'a str],
+        suite: &'a str,
+        tool: &'a str,
+        cases: Vec<(&'a str, Value)>,
+    }
+    let runtime_cases = [
+        RuntimeErrorCase {
+            bin: &sys_bin,
+            extra_args: &["--offline"],
+            suite: "sys2rust",
+            tool: "hw_services",
+            cases: vec![
+                ("bad_filter_obj", json!({ "filter": { "bad": 1 } })),
+                ("bad_filter_int", json!({ "filter": 123 })),
+                ("bad_filter_str", json!({ "filter": "bad===" })),
+            ],
+        },
+        RuntimeErrorCase {
+            bin: &net_bin,
+            extra_args: &["--offline"],
+            suite: "net2rust",
+            tool: "capture.cookies",
+            cases: vec![("bad_filter_obj", json!({ "filter": { "bad": 1 } }))],
+        },
+        RuntimeErrorCase {
+            bin: &winctl_bin,
+            extra_args: &[],
+            suite: "winctl2rust",
+            tool: "audio_app_config",
+            cases: vec![("bad_filter_obj", json!({ "filter": { "bad": 1 } }))],
+        },
+        RuntimeErrorCase {
+            bin: &fs_bin,
+            extra_args: &["--offline"],
+            suite: "fs2rust",
+            tool: "alternate_stream_view",
+            cases: vec![("bad_filter_obj", json!({ "filter": { "bad": 1 } }))],
+        },
+        RuntimeErrorCase {
+            bin: &forensics_bin,
+            extra_args: &["mcp"],
+            suite: "forensics2rust",
+            tool: "srum.db",
+            cases: vec![
+                ("runtime_sort", json!({ "sort": "id:asc" })),
+                ("bad_filter_int", json!({ "filter": 123 })),
+            ],
+        },
+    ];
+
+    for RuntimeErrorCase {
+        bin,
+        extra_args,
+        suite,
+        tool,
+        cases,
+    } in runtime_cases
+    {
+        let mut direct = McpSession::spawn(bin, extra_args, &[]).unwrap();
+        direct.initialize().unwrap();
+        let qualified = format!("{suite}/{tool}");
+        for (label, args) in cases {
+            let direct_resp = direct.tools_call(tool, args.clone()).unwrap();
+            let bridge_resp = guap_mcp
+                .tools_call(
+                    "guap_call_readonly",
+                    json!({ "tool": qualified, "arguments": args }),
+                )
+                .unwrap();
+            assert_eq!(
+                direct_resp.pointer("/error/code"),
+                Some(&json!(-32602)),
+                "direct {qualified} ({label}) must return -32602, got {direct_resp}"
+            );
+            assert_eq!(
+                bridge_resp.pointer("/error/code"),
+                Some(&json!(-32602)),
+                "guap-mcp {qualified} ({label}) must return -32602, got {bridge_resp}"
+            );
+        }
+        direct.close().unwrap();
+    }
+
+    // 2. Conditional write readOnlyHint: true tools: -32003 parity and precedence before -32602
+    let assert_conditional_parity = |direct: &mut McpSession,
+                                     bridge: &mut McpSession,
+                                     suite: &str,
+                                     tool: &str,
+                                     write_key: &str,
+                                     valid_base: Value,
+                                     invalid_base: Value| {
+        let qualified = format!("{suite}/{tool}");
+        let non_empty_val = if write_key.ends_with("_dir") {
+            json!(out_dir)
+        } else {
+            json!(out_file)
+        };
+
+        let mut valid_with_write = valid_base.as_object().unwrap().clone();
+        valid_with_write.insert(write_key.to_string(), non_empty_val.clone());
+
+        let mut invalid_with_write = invalid_base.as_object().unwrap().clone();
+        invalid_with_write.insert(write_key.to_string(), non_empty_val);
+
+        let mut invalid_with_empty = invalid_base.as_object().unwrap().clone();
+        invalid_with_empty.insert(write_key.to_string(), json!(""));
+
+        let mut invalid_with_null = invalid_base.as_object().unwrap().clone();
+        invalid_with_null.insert(write_key.to_string(), Value::Null);
+
+        for (label, args, expected_code) in [
+            ("valid_with_write", Value::Object(valid_with_write), -32003),
+            (
+                "invalid_with_write",
+                Value::Object(invalid_with_write),
+                -32003,
+            ),
+            (
+                "invalid_with_empty",
+                Value::Object(invalid_with_empty),
+                -32602,
+            ),
+            (
+                "invalid_with_null",
+                Value::Object(invalid_with_null),
+                -32602,
+            ),
+        ] {
+            let direct_resp = direct.tools_call(tool, args.clone()).unwrap();
+            let bridge_resp = bridge
+                .tools_call(
+                    "guap_call_readonly",
+                    json!({ "tool": qualified, "arguments": args }),
+                )
+                .unwrap();
+            assert_eq!(
+                direct_resp.pointer("/error/code"),
+                Some(&json!(expected_code)),
+                "direct {qualified} ({write_key}/{label}) expected {expected_code}, got {direct_resp}"
+            );
+            assert_eq!(
+                bridge_resp.pointer("/error/code"),
+                Some(&json!(expected_code)),
+                "guap-mcp {qualified} ({write_key}/{label}) expected {expected_code}, got {bridge_resp}"
+            );
+        }
+    };
+
+    {
+        let mut chrome = McpSession::spawn(&chrome_bin, &[], &[]).unwrap();
+        chrome.initialize().unwrap();
+        assert_conditional_parity(
+            &mut chrome,
+            &mut guap_mcp,
+            "chrome2rust",
+            "chrome2rust_custody",
+            "output_manifest",
+            json!({ "path": probe_dir_str }),
+            json!({ "path": 123 }),
+        );
+        assert_conditional_parity(
+            &mut chrome,
+            &mut guap_mcp,
+            "chrome2rust",
+            "chrome2rust_carve_images",
+            "extract_dir",
+            json!({ "path": probe_dir_str }),
+            json!({ "limit": 0 }),
+        );
+        assert_conditional_parity(
+            &mut chrome,
+            &mut guap_mcp,
+            "chrome2rust",
+            "chrome2rust_carve_video",
+            "extract_dir",
+            json!({ "path": probe_dir_str }),
+            json!({ "limit": 0 }),
+        );
+        chrome.close().unwrap();
+    }
+
+    {
+        let mut mail = McpSession::spawn(&mail_bin, &[], &[]).unwrap();
+        mail.initialize().unwrap();
+        assert_conditional_parity(
+            &mut mail,
+            &mut guap_mcp,
+            "mail2rust",
+            "mail2rust_audit",
+            "output_csv",
+            json!({ "path": probe_mbox_str }),
+            json!({ "path": 123 }),
+        );
+        mail.close().unwrap();
+    }
+
+    {
+        let mut android = McpSession::spawn(&android_bin, &[], &[]).unwrap();
+        android.initialize().unwrap();
+        for write_key in ["copy_out_dir", "export_path"] {
+            assert_conditional_parity(
+                &mut android,
+                &mut guap_mcp,
+                "android2rust",
+                "android2rust_mobile_file_search",
+                write_key,
+                json!({ "source_dir": probe_dir_str }),
+                json!({ "limit": 0 }),
+            );
+        }
+        android.close().unwrap();
+    }
+
+    // 6th conditional write tool: mail2mail/mail2mail_audit when Python + mail2mcp.py are available
+    let mail2mcp_path = ["mail2mail", "all2pst"]
+        .into_iter()
+        .map(|d| root.join(d).join("mail2mcp.py"))
+        .find(|p| p.is_file());
+    let python_exe = ["python", "python3", "python.exe"]
+        .into_iter()
+        .find(|cand| {
+            Command::new(cand)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        });
+    if let (Some(script), Some(py)) = (mail2mcp_path, python_exe) {
+        let script_str = script.display().to_string();
+        let mut mail2mail = McpSession::spawn(Path::new(py), &[script_str.as_str()], &[]).unwrap();
+        mail2mail.initialize().unwrap();
+        assert_conditional_parity(
+            &mut mail2mail,
+            &mut guap_mcp,
+            "mail2mail",
+            "mail2mail_audit",
+            "output_csv",
+            json!({ "path": probe_mbox_str }),
+            json!({ "path": 123 }),
+        );
+        mail2mail.close().unwrap();
+    } else {
+        eprintln!("Skipping mail2mail_audit parity check: python or mail2mcp.py unavailable");
+    }
+
+    guap_mcp.close().unwrap();
+}

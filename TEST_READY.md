@@ -1,9 +1,9 @@
 # TEST_READY — GUAP Rust Production Suites (Phases 0–4)
 
 - **Status**: PASS (M6 GATE GREEN)
-- **Generated At**: `2026-12-01T16:38:16Z`
+- **Generated At**: `2026-12-02T00:42:15Z`
 - **Target Workspace Filter**: `all`
-- **GUAP Root**: `..`
+- **GUAP Root**: `c:\Users\andre\AntiWorkspace\GUAP`
 - **Catalog Coverage Target**: `34` feature groups, `236` discrete items
 
 ## Synthetic Fixtures
@@ -92,10 +92,10 @@
 ## Automated R4 Exclusion & Prohibition Compliance
 
 - **Result**: `PASS (0 violations)`
-- **Files Scanned** (source + binaries): `1748`
+- **Files Scanned** (source + binaries): `1729`
 - **Crates Scanned**: `200`
 - **Violations**: `0`
 - **Baseline Notes**:
-  - R4-BASELINE-CHROME: pre-existing baseline file present: ..\chrome2rust\crates/chrome2rust-forensics/src/logins.rs
-  - R4-BASELINE-CHROME: pre-existing baseline file verified DPAPI classification-only (CryptUnprotectData=false, dpapi_decrypted=false): ..\chrome2rust\crates/chrome2rust-core/src/crypto.rs
+  - R4-BASELINE-CHROME: pre-existing baseline file present: c:\Users\andre\AntiWorkspace\GUAP\chrome2rust\crates/chrome2rust-forensics/src/logins.rs
+  - R4-BASELINE-CHROME: pre-existing baseline file verified DPAPI classification-only (CryptUnprotectData=false, dpapi_decrypted=false): c:\Users\andre\AntiWorkspace\GUAP\chrome2rust\crates/chrome2rust-core/src/crypto.rs
 

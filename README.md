@@ -8,9 +8,9 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Ecosystem Hub: https://guap.ca
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Rust: 2024](https://img.shields.io/badge/Rust-2024%20(1.89%2B)-orange.svg)](Cargo.toml)
 [![Workspace: 4 Crates](https://img.shields.io/badge/Workspace-4%20Crates-emerald.svg)](Cargo.toml)
-[![Verification Gate: 360/360 Checks](https://img.shields.io/badge/M6%20Gate-360%2F360%20Passed-brightgreen.svg)](crates/e2e-tiers/src/catalog.rs)
+[![Verification Gate: 396/396 Checks](https://img.shields.io/badge/M6%20Gate-396%2F396%20Passed-brightgreen.svg)](crates/e2e-tiers/src/catalog.rs)
 
-**`guap-e2e`** is the standalone cross-workspace verification harness spanning all **13 GUAP public code workspaces** (`guap`, `guap-kit`, `guap-e2e`, `forensics2rust`, `chrome2rust`, `mail2rust`, `mail2mail`, `android2rust`, `winctl2rust`, `net2rust`, `sys2rust`, `fs2rust`, and `robocopy2rust`). It deterministically materializes **79 valid and corrupt binary fixtures**, executes **opaque-box checks across Tiers 1–4**, runs a **56-rule automated R4 exclusion/security scanner** across source/script trees (`.rs`, `.py`, `.ps1`, `.sh`, `.c`, `.h`, `.ts`, `.js`), Rust ASTs, compiled **PE, ELF, and Mach-O** binaries (`ASCII` + `UTF-16LE`), CLIs, and MCP servers, and emits signed verification artifacts (`TEST_READY.md` & JSON reports).
+**`guap-e2e`** is the standalone cross-workspace verification harness spanning all **13 GUAP public code workspaces** (`guap`, `guap-kit`, `guap-e2e`, `forensics2rust`, `chrome2rust`, `mail2rust`, `mail2mail`, `android2rust`, `winctl2rust`, `net2rust`, `sys2rust`, `fs2rust`, and `robocopy2rust`). It deterministically materializes **79 valid and corrupt binary fixtures**, executes **396 opaque-box checks across Tiers 1–4**, runs a **56-rule automated R4 exclusion/security scanner** (`0` violations) across source/script trees (`.rs`, `.py`, `.ps1`, `.sh`, `.c`, `.h`, `.ts`, `.js`), Rust ASTs, compiled **PE, ELF, and Mach-O** binaries (`ASCII` + `UTF-16LE`), CLIs, and MCP servers, and emits signed verification artifacts (`TEST_READY.md` & JSON reports).
 
 ---
 
@@ -23,7 +23,7 @@ guap-e2e/
 ├── LICENSE                     # Apache-2.0 License
 └── crates/
     ├── e2e-fixtures/           # Materializes & SHA-256/structurally verifies 79 deterministic fixtures
-    ├── e2e-tiers/              # 360-check 4-tier runner, MCP JSON-RPC client, RFC-4180/Merkle verifiers & mock-guap-suite
+    ├── e2e-tiers/              # 396-check 4-tier runner, MCP JSON-RPC client, RFC-4180/Merkle verifiers & mock-guap-suite
     ├── e2e-r4/                 # 56-rule R4 compliance scanner (FS/scripts, AST, PE/ELF/Mach-O ASCII/UTF-16LE binaries, CLI & MCP probes)
     └── e2e-runner/             # Unified `guap-e2e` CLI binary & TEST_READY.md gate generator
 ```
@@ -46,14 +46,18 @@ Every fixture is generated deterministically in code with valid checksums, magic
 
 ---
 
-## 4-Tier 360-Check Matrix (`e2e-tiers`)
+## 4-Tier 396-Check Matrix (`e2e-tiers`)
 
-| Tier | Checks | Scope Across 31 Feature Groups (227 Items) |
+| Tier | Checks | Scope Across 34 Feature Groups (236 Items) |
 |---|---:|---|
-| **Tier 1** | 155 | `cargo check`/`test` per domain crate, CLI `--help` discovery for all items, `mcp --tools` JSON Schema & annotations, live MCP `2024-11-05` `tools/call`, CLI JSON fixtures |
-| **Tier 2** | 155 | Missing paths without panic or clap exit-2, corrupt/truncated fixtures, 0-byte input + invalid `--filter`/`--sort` + invalid flags, non-privileged/missing-hw fallbacks, malformed MCP (`-32700`, `-32602`, `-32601`) |
-| **Tier 3** | 34 | Pairwise CSV RFC-4180 formula neutralization, SHA-256/512 Merkle `CustodyManifest` verification, MCP `ReadOnlyOnly` `-32003` gates, R4 Wi-Fi `<keyMaterial>` redaction checks |
-| **Tier 4** | 16 | End-to-end scenarios `T4-S01`..`T4-S16`, including multi-workspace correlations (`Mail2Rust`+`Chrome2Rust`, `Sys2Rust`+`Fs2Rust`) and `ComCtl v6` manifest validation across all 8 `-win32` crates |
+| **Tier 1** | 170 | `cargo check`/`test` per domain crate, CLI `--help` discovery for all 236 items, `mcp --tools` JSON Schema & annotations, live MCP `2024-11-05` `tools/call`, CLI JSON fixtures |
+| **Tier 2** | 170 | Missing paths without panic or clap exit-2, corrupt/truncated fixtures, 0-byte input + invalid `--filter`/`--sort` + invalid flags, non-privileged/missing-hw fallbacks, malformed MCP (`-32700`, `-32602`, `-32601`), schema validation parity (`TableProvider` & `ActionCommand`) |
+| **Tier 3** | 37 | Pairwise CSV RFC-4180 formula neutralization, SHA-256/512 Merkle `CustodyManifest` verification, MCP `ReadOnlyOnly` `-32003` gates (enforced before `-32602` schema errors), `guap/rollback` contract & `usb-forensics` lockouts, R4 Wi-Fi `<keyMaterial>` redaction checks |
+| **Tier 4** | 19 | End-to-end scenarios `T4-S01`..`T4-S19`, including multi-workspace correlations (`Mail2Rust`+`Chrome2Rust`, `Sys2Rust`+`Fs2Rust`), flagship `guap` bundle/custody round-trip, `robocopy2rust`, `mail2mail`, and `ComCtl v6` manifest validation across `-win32` crates |
+
+### Integration Test Suites (`e2e-tiers/tests/`)
+- **`schema_and_rollback.rs`**: Verifies `validate_against_schema()` subset coverage, `-32003` precedence before `-32602` across both `ActionCommand` and `TableProvider` dispatch, the `guap/rollback` JSON-RPC contract, and `SuiteWorkbenchHost` / `GuapShellState` undo guards.
+- **`tiers_live_smoke.rs`**: Exercises live `TableProvider` direct vs. `guap` bridge schema parity, `--offline --tools` contract parity, downstream runtime/conditional-write `-32003`/`-32602` error preservation, and full live CLI `stage -> approve -> rollback` round-trips with tampered receipt/custody rejection.
 
 ---
 
@@ -114,7 +118,7 @@ See the flagship [GUAP Roadmap](https://github.com/adpaolucci/guap/blob/main/ROA
 Explore the full [`guap-e2e` Project Wiki](https://github.com/adpaolucci/guap-e2e/wiki):
 - [Architecture](https://github.com/adpaolucci/guap-e2e/wiki/Architecture)
 - [Synthetic Fixtures (79 Catalog)](https://github.com/adpaolucci/guap-e2e/wiki/Synthetic-Fixtures-79-Catalog)
-- [Four-Tier 360-Check Matrix](https://github.com/adpaolucci/guap-e2e/wiki/Four-Tier-360-Check-Matrix)
+- [Four-Tier 396-Check Matrix](https://github.com/adpaolucci/guap-e2e/wiki/Four-Tier-360-Check-Matrix)
 - [R4 Compliance Scanner (56 Rules)](https://github.com/adpaolucci/guap-e2e/wiki/R4-Compliance-Scanner)
 - [CLI Reference & `TEST_READY.md` Gate](https://github.com/adpaolucci/guap-e2e/wiki/CLI-Reference-and-TEST-READY-Gate)
 - [Building, Testing & CI/CD](https://github.com/adpaolucci/guap-e2e/wiki/Building-Testing-and-CI-CD)

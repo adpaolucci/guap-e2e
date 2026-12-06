@@ -604,6 +604,15 @@ fn run_mcp_server(
                             "message": "SAFETY REFUSAL: guap/rollback is blocked under ReadOnlyOnly/forensic_lock policy"
                         }
                     })
+                } else if policy == PolicyMode::DryRunOnly
+                    && params.get("dry_run").and_then(Value::as_bool) != Some(true)
+                    && mode != "rollback_bypass_32003"
+                {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": -32003, "message": "SAFETY REFUSAL: guap/rollback requires dry_run=true under DryRunOnly policy"}
+                    })
                 } else if !params.is_object() {
                     json!({
                         "jsonrpc": "2.0",

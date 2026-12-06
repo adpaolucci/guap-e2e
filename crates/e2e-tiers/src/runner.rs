@@ -3961,7 +3961,8 @@ fn verify_suite_mutating_gate(
             let _ = mcp.close()?;
 
             // Also verify --dry-run-only policy: schema-invalid dry_run=true -> -32602,
-            // malformed guap/rollback -> -32602, valid guap/rollback with dry_run=false -> -32003.
+            // malformed guap/rollback with dry_run=true -> -32602,
+            // valid guap/rollback with dry_run=false -> -32003.
             let mut dry_args: Vec<&str> = spawn_args.to_vec();
             dry_args.push("--dry-run-only");
             let mut dry_mcp = McpSession::spawn(&bin, &dry_args, &env_refs)?;
@@ -3979,7 +3980,8 @@ fn verify_suite_mutating_gate(
                 ),
             )?;
 
-            let bad_rb = dry_mcp.guap_rollback(json!({ "snapshot": "malformed" }))?;
+            let bad_rb =
+                dry_mcp.guap_rollback(json!({ "snapshot": "malformed", "dry_run": true }))?;
             assert_jsonrpc_error_code(
                 &bad_rb,
                 INVALID_PARAMS_CODE,
@@ -5334,7 +5336,8 @@ fn run_ecosystem_boundary(
                     &format!("{} --dry-run-only schema on '{tool}'", fg.name),
                 )?;
 
-                let bad_rb = dry_mcp.guap_rollback(json!({ "snapshot": "malformed" }))?;
+                let bad_rb =
+                    dry_mcp.guap_rollback(json!({ "snapshot": "malformed", "dry_run": true }))?;
                 assert_jsonrpc_error_code(
                     &bad_rb,
                     INVALID_PARAMS_CODE,

@@ -338,12 +338,12 @@ for raw in sys.stdin:
         params = req.get("params")
         if not dry_run_only and not allow_mutating:
             resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32003,"message":"SAFETY REFUSAL: blocked under ReadOnlyOnly policy"}}
+        elif dry_run_only and (not isinstance(params, dict) or params.get("dry_run") is not True):
+            resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32003,"message":"SAFETY REFUSAL: dry_run=true required under DryRunOnly"}}
         elif not isinstance(params, dict) or not isinstance(params.get("snapshot"), dict) or not params["snapshot"].get("action"):
             resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32602,"message":"Invalid rollback snapshot"}}
         elif params["snapshot"].get("restorable") is not True:
             resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32602,"message":"Snapshot is non-restorable"}}
-        elif params.get("dry_run") is not True and dry_run_only:
-            resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32003,"message":"SAFETY REFUSAL: dry_run=true required under DryRunOnly"}}
         else:
             resp = {"jsonrpc":"2.0","id":rid,"result":{"content":[{"type":"text","text":json.dumps({"dry_run":True,"rolled_back":False})}],"structuredContent":{"dry_run":True,"rolled_back":False},"isError":False}}
     elif method == "tools/call":

@@ -118,7 +118,7 @@ See the flagship [GUAP Roadmap](https://github.com/adpaolucci/guap/blob/main/ROA
 Explore the full [`guap-e2e` Project Wiki](https://github.com/adpaolucci/guap-e2e/wiki):
 - [Architecture](https://github.com/adpaolucci/guap-e2e/wiki/Architecture)
 - [Synthetic Fixtures (79 Catalog)](https://github.com/adpaolucci/guap-e2e/wiki/Synthetic-Fixtures-79-Catalog)
-- [Four-Tier 396-Check Matrix](https://github.com/adpaolucci/guap-e2e/wiki/Four-Tier-360-Check-Matrix)
+- [Four-Tier 396-Check Matrix](https://github.com/adpaolucci/guap-e2e/wiki/Four-Tier-396-Check-Matrix)
 - [R4 Compliance Scanner (56 Rules)](https://github.com/adpaolucci/guap-e2e/wiki/R4-Compliance-Scanner)
 - [CLI Reference & `TEST_READY.md` Gate](https://github.com/adpaolucci/guap-e2e/wiki/CLI-Reference-and-TEST-READY-Gate)
 - [Building, Testing & CI/CD](https://github.com/adpaolucci/guap-e2e/wiki/Building-Testing-and-CI-CD)

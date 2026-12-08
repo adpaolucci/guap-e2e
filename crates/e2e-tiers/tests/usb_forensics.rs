@@ -120,7 +120,7 @@ fn tier1_sibling_metadata_json_target_mode_contract() {
         "chrome2rust",
         "mail2rust",
         "android2rust",
-        "all2pst",
+        "mail2mail",
     ];
 
     let mut validated_suites = 0usize;
@@ -128,13 +128,11 @@ fn tier1_sibling_metadata_json_target_mode_contract() {
 
     for suite in suites {
         let suite_dir = root.join(suite);
-        if !suite_dir.is_dir() {
-            eprintln!(
-                "Skipping missing sibling suite dir: {}",
-                suite_dir.display()
-            );
-            continue;
-        }
+        assert!(
+            suite_dir.is_dir(),
+            "missing sibling suite directory: {}",
+            suite_dir.display()
+        );
         let meta_path = suite_dir.join("metadata.json");
         assert!(
             meta_path.is_file(),
@@ -262,9 +260,13 @@ fn tier1_sibling_metadata_json_target_mode_contract() {
     }
 
     if validated_suites > 0 {
-        assert!(
-            total_tools >= 5,
-            "expected validated metadata tools when sibling suites are present"
+        assert_eq!(
+            validated_suites, 10,
+            "expected all 10 sibling domain suites"
+        );
+        assert_eq!(
+            total_tools, 326,
+            "expected the complete 326-tool sibling catalog"
         );
     }
 }
@@ -299,6 +301,76 @@ impl ActionCommand for TestWriteAction {
 
     fn execute(&self, args: &Value, _dry_run: bool) -> Result<Value, McpToolError> {
         Ok(json!({ "executed": self.id, "args": args }))
+    }
+}
+
+#[test]
+fn tier3_usb_forensics_refuses_every_mutating_sibling_action() {
+    let root = guap_root();
+    let suites = [
+        "forensics2rust",
+        "fs2rust",
+        "sys2rust",
+        "winctl2rust",
+        "robocopy2rust",
+        "net2rust",
+        "chrome2rust",
+        "mail2rust",
+        "android2rust",
+        "mail2mail",
+    ];
+    let mut mutating_ids = Vec::new();
+
+    for suite in suites {
+        let meta_path = root.join(suite).join("metadata.json");
+        let raw = std::fs::read_to_string(&meta_path)
+            .unwrap_or_else(|e| panic!("failed reading {}: {e}", meta_path.display()));
+        let doc: Value = serde_json::from_str(&raw)
+            .unwrap_or_else(|e| panic!("invalid JSON in {}: {e}", meta_path.display()));
+        let tools = doc["tools"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{suite}/metadata.json missing tools array"));
+        for tool in tools {
+            if tool["is_mutating"].as_bool() == Some(true) {
+                let id = tool["id"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{suite}/metadata.json mutating tool missing id"));
+                mutating_ids.push((suite, id.to_string()));
+            }
+        }
+    }
+
+    assert_eq!(
+        mutating_ids.len(),
+        77,
+        "expected the complete sibling mutating-action set"
+    );
+
+    let mut registry = McpServerRegistry::new_forensic_locked(vec![root.join("evidence_ro")]);
+    for (_suite, id) in &mutating_ids {
+        registry.register_action(Arc::new(TestWriteAction {
+            id: Box::leak(id.clone().into_boxed_str()),
+            risk: ActionRiskLevel::Mutating,
+        }));
+    }
+
+    for (suite, id) in mutating_ids {
+        let resp = registry
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": id,
+                    "arguments": { "dry_run": true }
+                }
+            }))
+            .unwrap();
+        assert_eq!(
+            resp.pointer("/error/code"),
+            Some(&json!(JsonRpcError::POLICY_DENIED)),
+            "USB-forensics must refuse mutating sibling action {suite}/{id}: {resp}"
+        );
     }
 }
 
@@ -514,13 +586,25 @@ fn snapshot_tree_hashes(root: &Path) -> BTreeMap<PathBuf, (u64, String)> {
     let mut map = BTreeMap::new();
     for entry in WalkDir::new(root).sort_by_file_name() {
         let entry = entry.unwrap();
-        if !entry.file_type().is_file() {
+        let rel = entry.path().strip_prefix(root).unwrap_or(Path::new(""));
+        if rel.as_os_str().is_empty() {
             continue;
         }
-        let rel = entry.path().strip_prefix(root).unwrap().to_path_buf();
-        let bytes = std::fs::read(entry.path()).unwrap();
-        let digest = hex::encode(Sha256::digest(&bytes));
-        map.insert(rel, (bytes.len() as u64, digest));
+        if entry.file_type().is_dir() {
+            map.insert(rel.to_path_buf(), (0, "directory".to_string()));
+        } else if entry.file_type().is_symlink() {
+            let target = std::fs::read_link(entry.path()).unwrap();
+            let target_bytes = target.to_string_lossy().as_bytes().to_vec();
+            let digest = hex::encode(Sha256::digest(&target_bytes));
+            map.insert(
+                rel.to_path_buf(),
+                (target_bytes.len() as u64, format!("symlink:{digest}")),
+            );
+        } else if entry.file_type().is_file() {
+            let bytes = std::fs::read(entry.path()).unwrap();
+            let digest = hex::encode(Sha256::digest(&bytes));
+            map.insert(rel.to_path_buf(), (bytes.len() as u64, digest));
+        }
     }
     map
 }
@@ -557,7 +641,11 @@ fn tier4_s17_zero_write_evidence_integrity_and_write_separation() {
     std::fs::write(evidence_root.join("hiberfil.sys"), b"HIBR-synthetic").unwrap();
 
     let before_hashes = snapshot_tree_hashes(&evidence_root);
-    assert_eq!(before_hashes.len(), 5);
+    let evidence_file_count = before_hashes
+        .values()
+        .filter(|(_, digest)| digest != "directory" && !digest.starts_with("symlink:"))
+        .count();
+    assert_eq!(evidence_file_count, 5);
 
     let out = Command::new(&guap_bin)
         .args([

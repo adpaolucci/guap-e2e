@@ -8,7 +8,7 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Ecosystem Hub: https://guap.ca
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Rust: 2024](https://img.shields.io/badge/Rust-2024%20(1.89%2B)-orange.svg)](Cargo.toml)
 [![Workspace: 4 Crates](https://img.shields.io/badge/Workspace-4%20Crates-emerald.svg)](Cargo.toml)
-[![Verification Gate: 396/396 Checks](https://img.shields.io/badge/M6%20Gate-396%2F396%20Passed-brightgreen.svg)](crates/e2e-tiers/src/catalog.rs)
+[![CI](https://github.com/adpaolucci/guap-e2e/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/adpaolucci/guap-e2e/actions/workflows/ci.yml)
 
 **`guap-e2e`** is the standalone cross-workspace verification harness spanning all **13 GUAP public code workspaces** (`guap`, `guap-kit`, `guap-e2e`, `forensics2rust`, `chrome2rust`, `mail2rust`, `mail2mail`, `android2rust`, `winctl2rust`, `net2rust`, `sys2rust`, `fs2rust`, and `robocopy2rust`). It deterministically materializes **79 valid and corrupt binary fixtures**, executes **396 opaque-box checks across Tiers 1–4**, runs a **56-rule automated R4 exclusion/security scanner** (`0` violations) across source/script trees (`.rs`, `.py`, `.ps1`, `.sh`, `.c`, `.h`, `.ts`, `.js`), Rust ASTs, compiled **PE, ELF, and Mach-O** binaries (`ASCII` + `UTF-16LE`), CLIs, and MCP servers, and emits signed verification artifacts (`TEST_READY.md` & JSON reports).
 

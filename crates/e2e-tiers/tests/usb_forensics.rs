@@ -523,7 +523,7 @@ fn tier3_mount_verification_edge_flags_and_custody_chaining() {
     };
     assert!(strict_mount.has_strict_forensic_flags());
 
-    for missing in ["ro", "noatime", "nodev", "noexec"] {
+    for missing in ["ro", "noatime", "nodev", "noexec", "nosuid"] {
         let filtered: Vec<String> = strict_mount
             .mount_flags
             .iter()

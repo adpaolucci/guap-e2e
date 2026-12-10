@@ -5261,8 +5261,8 @@ fn run_ecosystem_boundary(
             let (tool, args, bad_prec_args) = match fg.workspace {
                 TargetWorkspace::Guap => (
                     "guap_call_readonly",
-                    json!({ "tool": "sys2rust/service_set_start_mode" }),
-                    json!({ "tool": "sys2rust/service_set_start_mode", "arguments": { "__bogus_e2e": 1 } }),
+                    json!({ "tool": "sys2rust/hw_service_control" }),
+                    json!({ "tool": "sys2rust/hw_service_control", "arguments": { "__bogus_e2e": 1 } }),
                 ),
                 TargetWorkspace::Robocopy2Rust => (
                     "robocopy2rust_run",
@@ -5437,7 +5437,7 @@ fn run_ecosystem_tier3_guap(session: &mut WorkspaceSession) -> anyhow::Result<Ch
     let preview = mcp.tools_call(
         "guap_stage_fix",
         json!({
-            "tool": "sys2rust/service_set_start_mode",
+            "tool": "sys2rust/hw_service_control",
             "arguments": { "target": "Fax" },
             "rationale": "e2e dry-run check",
             "rollback_hint": "undo",
@@ -5454,7 +5454,7 @@ fn run_ecosystem_tier3_guap(session: &mut WorkspaceSession) -> anyhow::Result<Ch
     let staged = mcp.tools_call(
         "guap_stage_fix",
         json!({
-            "tool": "sys2rust/service_set_start_mode",
+            "tool": "sys2rust/hw_service_control",
             "arguments": { "target": "Fax" },
             "rationale": "e2e stage check",
             "rollback_hint": "undo"
@@ -5492,7 +5492,7 @@ fn run_ecosystem_tier3_guap(session: &mut WorkspaceSession) -> anyhow::Result<Ch
     let usb_stage = usb_mcp.tools_call(
         "guap_stage_fix",
         json!({
-            "tool": "sys2rust/service_set_start_mode",
+            "tool": "sys2rust/hw_service_control",
             "arguments": { "target": "Fax" },
             "rationale": "usb lockout check"
         }),
@@ -5510,7 +5510,7 @@ fn run_ecosystem_tier3_guap(session: &mut WorkspaceSession) -> anyhow::Result<Ch
     )?;
     let usb_ro_mut = usb_mcp.tools_call(
         "guap_call_readonly",
-        json!({ "tool": "sys2rust/service_set_start_mode" }),
+        json!({ "tool": "sys2rust/hw_service_control" }),
     )?;
     assert_jsonrpc_error_code(
         &usb_ro_mut,

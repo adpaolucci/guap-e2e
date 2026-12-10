@@ -765,7 +765,7 @@ fn run_mcp_server(
                         }
                         "guap_call_readonly" => {
                             let target = arg_obj.get("tool").and_then(Value::as_str).unwrap_or("");
-                            if target.contains("service_set_start_mode")
+                            if target.contains("hw_service_control")
                                 || target.contains("delete")
                                 || target.contains("robocopy2rust_run")
                             {

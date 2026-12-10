@@ -4743,8 +4743,13 @@ fn run_ecosystem_mcp_tools_check(
             );
             let tools: Vec<Value> = serde_json::from_str(&out.stdout)
                 .context("mail2mcp.py --tools stdout is not JSON array")?;
-            let map = validate_mcp_tool_array(&tools, 5, "mail2mail")?;
-            for ro in ["mail2mail_info", "mail2mail_sniff", "mail2mail_audit"] {
+            let map = validate_mcp_tool_array(&tools, 8, "mail2mail")?;
+            for ro in [
+                "mail2mail_info",
+                "mail2mail_sniff",
+                "mail2mail_audit",
+                "mail2mail_validate",
+            ] {
                 let tool = map.get(ro).with_context(|| format!("missing {ro}"))?;
                 ensure!(
                     tool.pointer("/annotations/readOnlyHint")
@@ -4753,7 +4758,12 @@ fn run_ecosystem_mcp_tools_check(
                     "mail2mail '{ro}' readOnlyHint != true"
                 );
             }
-            for mut_t in ["mail2mail_convert", "mail2mail_split"] {
+            for mut_t in [
+                "mail2mail_convert",
+                "mail2mail_split",
+                "mail2mail_batch",
+                "mail2mail_export_csv",
+            ] {
                 let tool = map.get(mut_t).with_context(|| format!("missing {mut_t}"))?;
                 ensure!(
                     tool.pointer("/annotations/readOnlyHint")
@@ -4763,7 +4773,7 @@ fn run_ecosystem_mcp_tools_check(
                 );
             }
             Ok(CheckOutcome::Pass(
-                "mail2mail mail2mcp.py --tools validated 5 annotated tools".to_string(),
+                "mail2mail mail2mcp.py --tools validated 8 annotated tools".to_string(),
             ))
         }
         other => bail!("unexpected ecosystem workspace {other:?}"),
@@ -4838,7 +4848,7 @@ fn run_ecosystem_mcp_readonly_check(
             mcp.initialize()?;
             mcp.ping()?;
             let listed = mcp.tools_list()?;
-            ensure!(listed.len() == 5, "mail2mail tools/list expected 5 tools");
+            ensure!(listed.len() == 8, "mail2mail tools/list expected 8 tools");
             let info_resp = mcp.tools_call("mail2mail_info", json!({}))?;
             let info_txt = assert_tool_call_ok(&info_resp, "mail2mail_info")?;
             let _: Value = serde_json::from_str(&info_txt)?;

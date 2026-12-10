@@ -86,6 +86,7 @@ fn find_or_build_binary(root: &Path, ws_dir: &Path, bin_name: &str, pkg: &str) -
     }
     let out = Command::new("cargo")
         .current_dir(ws_dir)
+        .env_remove("CARGO_TARGET_DIR")
         .args(["build", "--offline", "-p", pkg])
         .output()
         .expect("spawn cargo build");
@@ -688,11 +689,20 @@ fn table_provider_direct_vs_guap_bridge_schema_parity() {
             Some(&json!(false)),
             "direct sys2rust-mcp hw_services {label} failed: {direct_ok}"
         );
-        assert_eq!(
-            bridge_ok.pointer("/result/isError"),
-            Some(&json!(false)),
-            "guap bridge sys2rust/hw_services {label} failed: {bridge_ok}"
-        );
+        // The guap bridge runs sys2rust live (no --offline fixture), and hw_services needs
+        // Win32/WMI. Elsewhere the suite must refuse cleanly instead of returning data.
+        if cfg!(windows) {
+            assert_eq!(
+                bridge_ok.pointer("/result/isError"),
+                Some(&json!(false)),
+                "guap bridge sys2rust/hw_services {label} failed: {bridge_ok}"
+            );
+        } else {
+            assert!(
+                bridge_ok.to_string().contains("NOT_SUPPORTED"),
+                "guap bridge sys2rust/hw_services {label} must report NOT_SUPPORTED off Windows: {bridge_ok}"
+            );
+        }
     }
 
     sys_sess.close().unwrap();

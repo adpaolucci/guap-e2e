@@ -235,7 +235,10 @@ impl WorkspaceSession {
                     .is_file()
                 {
                     let mut cmd = Command::new("cargo");
+                    // Binaries are always looked up under `<workspace>/target`, so build there
+                    // even when the caller exports a shared CARGO_TARGET_DIR.
                     cmd.current_dir(&ws_dir)
+                        .env_remove("CARGO_TARGET_DIR")
                         .args(["build", "--offline", "-p", &cli_pkg]);
                     let out = run_command_with_timeout(&mut cmd, CARGO_TIMEOUT);
                     match out {
@@ -252,6 +255,7 @@ impl WorkspaceSession {
                 } else {
                     let mut fb = Command::new("cargo");
                     fb.current_dir(&ws_dir)
+                        .env_remove("CARGO_TARGET_DIR")
                         .args(["build", "--offline", "--workspace"]);
                     let fb_out = run_command_with_timeout(&mut fb, CARGO_TIMEOUT)?;
                     if fb_out.success() {

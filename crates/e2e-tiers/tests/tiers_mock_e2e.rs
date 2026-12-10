@@ -303,6 +303,9 @@ TOOLS = [
     {"name":"mail2mail_convert","description":"convert","annotations":{"readOnlyHint":False,"destructiveHint":False},"inputSchema":{"type":"object","properties":{"source":{"type":"string"},"destination":{"type":"string"},"dry_run":{"type":"boolean"}},"required":["source","destination"],"additionalProperties":False}},
     {"name":"mail2mail_audit","description":"audit","annotations":{"readOnlyHint":True,"destructiveHint":False},"inputSchema":{"type":"object","properties":{"path":{"type":"string"},"output_csv":{"type":"string"}},"required":["path"]}},
     {"name":"mail2mail_split","description":"split","annotations":{"readOnlyHint":False,"destructiveHint":False},"inputSchema":{"type":"object","properties":{"source":{"type":"string"},"destination_dir":{"type":"string"},"dry_run":{"type":"boolean"}},"required":["source","destination_dir"]}},
+    {"name":"mail2mail_validate","description":"validate","annotations":{"readOnlyHint":True,"destructiveHint":False},"inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},
+    {"name":"mail2mail_batch","description":"batch","annotations":{"readOnlyHint":False,"destructiveHint":False},"inputSchema":{"type":"object","properties":{"manifest_path":{"type":"string"},"dry_run":{"type":"boolean"}},"required":["manifest_path"]}},
+    {"name":"mail2mail_export_csv","description":"export_csv","annotations":{"readOnlyHint":False,"destructiveHint":False},"inputSchema":{"type":"object","properties":{"kind":{"type":"string"},"input_path":{"type":"string"},"output_path":{"type":"string"},"dry_run":{"type":"boolean"}},"required":["kind","input_path","output_path"]}},
 ]
 
 if "--help" in sys.argv or "-h" in sys.argv:
@@ -354,7 +357,7 @@ for raw in sys.stdin:
             resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32602,"message":"Invalid params"}}
         else:
             args = args or {}
-            is_mut = name in ("mail2mail_convert", "mail2mail_split") or (name == "mail2mail_audit" and bool(str(args.get("output_csv") or "").strip()))
+            is_mut = name in ("mail2mail_convert", "mail2mail_split", "mail2mail_batch", "mail2mail_export_csv") or (name == "mail2mail_audit" and bool(str(args.get("output_csv") or "").strip()))
             if is_mut and not dry_run_only and not allow_mutating:
                 resp = {"jsonrpc":"2.0","id":rid,"error":{"code":-32003,"message":"SAFETY REFUSAL: blocked under ReadOnlyOnly policy"}}
             elif is_mut and dry_run_only and args.get("dry_run") is not True:

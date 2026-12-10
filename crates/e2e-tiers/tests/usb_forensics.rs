@@ -91,6 +91,7 @@ fn find_or_build_guap_binary(root: &Path) -> Option<PathBuf> {
     }
     let out = Command::new("cargo")
         .current_dir(&guap_dir)
+        .env_remove("CARGO_TARGET_DIR")
         .args(["build", "--offline", "-p", "guap-cli"])
         .output()
         .expect("spawn cargo build for guap-cli");
@@ -122,6 +123,18 @@ fn tier1_sibling_metadata_json_target_mode_contract() {
         "android2rust",
         "mail2mail",
     ];
+
+    if let Some(missing) = suites
+        .iter()
+        .find(|suite| !root.join(suite).join("metadata.json").is_file())
+    {
+        // Standalone guap-e2e CI checks out only guap-e2e and guap-kit; the sibling
+        // contract runs in a full workspace checkout.
+        eprintln!(
+            "Skipping tier1_sibling_metadata_json_target_mode_contract: sibling suite \'{missing}\' not checked out"
+        );
+        return;
+    }
 
     let mut validated_suites = 0usize;
     let mut total_tools = 0usize;
@@ -265,8 +278,8 @@ fn tier1_sibling_metadata_json_target_mode_contract() {
             "expected all 10 sibling domain suites"
         );
         assert_eq!(
-            total_tools, 326,
-            "expected the complete 326-tool sibling catalog"
+            total_tools, 329,
+            "expected the complete 329-tool sibling catalog"
         );
     }
 }
@@ -319,6 +332,17 @@ fn tier3_usb_forensics_refuses_every_mutating_sibling_action() {
         "android2rust",
         "mail2mail",
     ];
+    if let Some(missing) = suites
+        .iter()
+        .find(|suite| !root.join(suite).join("metadata.json").is_file())
+    {
+        // Standalone guap-e2e CI checks out only guap-e2e and guap-kit; the sibling
+        // contract runs in a full workspace checkout.
+        eprintln!(
+            "Skipping tier3_usb_forensics_refuses_every_mutating_sibling_action: sibling suite \'{missing}\' not checked out"
+        );
+        return;
+    }
     let mut mutating_ids = Vec::new();
 
     for suite in suites {
@@ -342,7 +366,7 @@ fn tier3_usb_forensics_refuses_every_mutating_sibling_action() {
 
     assert_eq!(
         mutating_ids.len(),
-        77,
+        79,
         "expected the complete sibling mutating-action set"
     );
 
@@ -665,9 +689,14 @@ fn tier4_s17_zero_write_evidence_integrity_and_write_separation() {
         ])
         .output()
         .expect("run guap usb_offline_triage");
+    // A temp dir is never a verified read-only (ro,noatime,nodev,noexec,nosuid) mount, so
+    // Runbook #7 must fail closed: refuse to start, write no custody manifest, and leave the
+    // evidence untouched. The verified-mount success path (including the HibernationActive
+    // flag and strict manifest verification) is covered in guap-runbooks with an injected
+    // mount table.
     assert!(
-        out.status.success(),
-        "guap runbook run usb_offline_triage failed: stdout={}, stderr={}",
+        !out.status.success(),
+        "usb_offline_triage must refuse an unverified evidence mount: stdout={}, stderr={}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
@@ -678,22 +707,10 @@ fn tier4_s17_zero_write_evidence_integrity_and_write_separation() {
         before_hashes, after_hashes,
         "T4-S17 VIOLATION: evidence_root mutated during usb_offline_triage"
     );
-
-    let manifest_path = custody_dir.join("CustodyManifest.json");
     assert!(
-        manifest_path.is_file(),
-        "expected CustodyManifest.json in custody_dir"
+        !custody_dir.join("CustodyManifest.json").exists(),
+        "a refused triage must not write CustodyManifest.json"
     );
-    let manifest_bytes = std::fs::read(&manifest_path).unwrap();
-    let manifest: CustodyManifest = serde_json::from_slice(&manifest_bytes).unwrap();
-    assert_eq!(manifest.target_profile, TargetProfile::UsbForensics);
-    assert!(
-        manifest
-            .edge_case_flags
-            .contains(&EdgeCaseFlag::HibernationActive),
-        "expected HibernationActive flag from hiberfil.sys"
-    );
-    verify_custody_manifest_strict(&manifest).unwrap();
 
     // Write-separation rejection when --custody-dir is inside --evidence-root
     let bad_custody = evidence_root.join("nested_custody_forbidden");

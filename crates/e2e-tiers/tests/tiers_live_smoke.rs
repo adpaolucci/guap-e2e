@@ -365,7 +365,7 @@ fn appliance_and_robocopy_live_smoke() {
     let mut_blocked = guap_mcp
         .tools_call(
             "guap_call_readonly",
-            json!({ "tool": "sys2rust/service_set_start_mode" }),
+            json!({ "tool": "sys2rust/hw_service_control" }),
         )
         .unwrap();
     assert_eq!(mut_blocked.pointer("/error/code"), Some(&json!(-32003)));
@@ -373,7 +373,7 @@ fn appliance_and_robocopy_live_smoke() {
         .tools_call(
             "guap_stage_fix",
             json!({
-                "tool": "sys2rust/service_set_start_mode",
+                "tool": "sys2rust/hw_service_control",
                 "arguments": { "target": "Fax" },
                 "rationale": "test",
                 "rollback_hint": "undo"
